@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>JAR Ops · 应用管理 · 方案 A 云控制台</title>
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    --bg: #f2f4f7;
+    --panel: #ffffff;
+    --panel-2: #f7f9fc;
+    --line: #e3e8ef;
+    --line-2: #cfd6e0;
+    --text: #1d2939;
+    --muted: #667085;
+    --faint: #98a2b3;
+    --blue: #1a5fd0;
+    --blue-d: #164fa9;
+    --green: #0d7a54;
+    --amber: #a15c07;
+    --red: #b42318;
+    --side: #0f2236;
+    --side-2: #16304b;
+    --side-line: rgba(255, 255, 255, .08);
+    --side-text: #a9bbcf;
+    --side-dim: #6f859e;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; }
+  .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .app { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100vh; }
+
+  /* sidebar */
+  .sidebar { background: var(--side); color: var(--side-text); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; overflow: auto; border-right: 1px solid #0a1a2b; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 14px 14px 12px; color: #fff; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 6px; background: #1c6bdc; display: grid; place-items: center; color: #fff; flex: none; }
+  .brand-mark .icon { width: 19px; height: 19px; }
+  .brand strong { display: block; font-size: 14px; letter-spacing: .04em; font-weight: 700; line-height: 1.2; }
+  .brand small { display: block; font-size: 10px; color: var(--side-dim); letter-spacing: .12em; margin-top: 2px; }
+  .side-section { padding: 10px 10px 2px; }
+  .side-label { display: flex; align-items: center; justify-content: space-between; padding: 0 7px 5px; font-size: 10px; letter-spacing: .1em; color: var(--side-dim); }
+  .side-add { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--side-dim); display: grid; place-items: center; cursor: pointer; }
+  .side-add:hover { background: var(--side-2); color: #fff; }
+  .side-add .icon { width: 13px; height: 13px; }
+  .nav-item { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 9px; border-radius: 4px; color: var(--side-text); font-size: 12.5px; text-decoration: none; }
+  .nav-item:hover { background: var(--side-2); color: #fff; }
+  .nav-item.active { background: var(--side-2); color: #fff; font-weight: 600; box-shadow: inset 2px 0 0 #4a8cff; }
+  .nav-item .icon { width: 15px; height: 15px; color: var(--side-dim); }
+  .nav-item.active .icon { color: #8fb8ff; }
+  .group-item { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: 4px; font-size: 12px; color: var(--side-text); text-decoration: none; }
+  .group-item:hover { background: var(--side-2); color: #fff; }
+  .group-item .icon { width: 14px; height: 14px; color: var(--side-dim); }
+  .group-item .count { margin-left: auto; font: 10.5px var(--mono); color: var(--side-dim); }
+  .side-foot { margin-top: auto; display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-top: 1px solid var(--side-line); font-size: 12px; color: var(--side-text); }
+  .avatar { width: 26px; height: 26px; border-radius: 50%; background: #1c3a5c; color: #cfe1ff; display: grid; place-items: center; font-size: 11px; flex: none; }
+  .side-foot .name { flex: 1; }
+  .side-foot .icon { width: 15px; height: 15px; color: var(--side-dim); }
+
+  /* chrome */
+  .main { min-width: 0; display: flex; flex-direction: column; }
+  .topbar { position: sticky; top: 0; z-index: 5; height: 44px; padding: 0 22px; display: flex; align-items: center; justify-content: space-between; gap: 16px; background: #fff; border-bottom: 1px solid var(--line); }
+  .crumbs { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .crumbs .sep { color: var(--faint); }
+  .crumbs strong { color: var(--text); font-weight: 600; }
+  .top-right { display: flex; align-items: center; gap: 14px; }
+  .env { display: inline-flex; align-items: center; gap: 6px; height: 23px; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--panel-2); font-size: 11px; color: var(--text); white-space: nowrap; }
+  .env .icon { width: 12px; height: 12px; color: var(--muted); }
+  .sync { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .sync i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+  .icon-btn { width: 27px; height: 27px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+  .icon-btn:hover { background: var(--panel-2); border-color: var(--line); }
+  .icon-btn .icon { width: 15px; height: 15px; }
+
+  /* content */
+  .content { width: 100%; max-width: 1640px; padding: 16px 22px 18px; }
+  .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 10px; }
+  .title-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  h1 { margin: 0; font-size: 16px; line-height: 1.2; font-weight: 650; letter-spacing: -.01em; }
+  .meta { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .meta .dotsep { margin: 0 6px; color: var(--line-2); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .btn { height: 29px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 3px; background: #fff; color: var(--text); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: var(--panel-2); }
+  .btn .icon { width: 14px; height: 14px; }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: var(--blue-d); border-color: var(--blue-d); }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .toolbar { min-height: 38px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--line); }
+  .tabs { display: flex; align-items: stretch; gap: 2px; }
+  .tab { height: 38px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--blue); font-weight: 600; border-bottom-color: var(--blue); }
+  .tab .n { font: 11px var(--mono); color: var(--faint); font-weight: 400; }
+  .tab.active .n { color: var(--blue); }
+  .search { position: relative; }
+  .search .icon { position: absolute; left: 8px; top: 7px; width: 13px; height: 13px; color: var(--faint); pointer-events: none; }
+  .search input { width: 236px; height: 27px; padding: 0 9px 0 27px; border: 1px solid var(--line-2); border-radius: 3px; background: #fff; color: var(--text); font-size: 12px; outline: none; }
+  .search input::placeholder { color: var(--faint); }
+  .search input:focus { border-color: #7aa7ee; box-shadow: 0 0 0 2px rgba(26, 95, 208, .12); }
+
+  .table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .table thead th { height: 30px; padding: 0 12px; background: #f8fafc; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; font-weight: 600; text-align: left; letter-spacing: .02em; }
+  .table .app-col { padding-left: 16px; }
+  .table .right { text-align: right; }
+  .table td { height: 38px; padding: 0 12px; border-bottom: 1px solid #eef1f5; vertical-align: middle; }
+  .group-row td { height: 29px; padding: 0 12px 0 14px; background: #f5f7fa; border-bottom: 1px solid var(--line); }
+  .group-inner { display: flex; align-items: center; gap: 8px; height: 29px; }
+  .group-inner .caret { width: 12px; height: 12px; color: var(--faint); }
+  .group-inner .folder { width: 14px; height: 14px; color: var(--muted); }
+  .group-name { font-size: 12px; font-weight: 650; color: var(--text); }
+  .group-count { font-size: 11px; color: var(--faint); }
+  .group-mode { margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--line-2); font-size: 10.5px; color: var(--muted); }
+  .group-actions { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+  .link-btn { padding: 0; border: 0; background: transparent; color: var(--blue); font-size: 11px; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; white-space: nowrap; }
+  .link-btn.muted { color: var(--muted); }
+  .link-btn .icon { width: 11px; height: 11px; }
+
+  .app-row:hover { background: #fbfcfe; }
+  .app-cell { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .order { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border: 1px solid var(--line-2); border-radius: 3px; background: #fff; color: var(--muted); font: 10.5px var(--mono); }
+  .order .icon { width: 13px; height: 13px; color: var(--faint); }
+  .app-cell .txt { min-width: 0; }
+  .app-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .app-id { display: flex; align-items: center; gap: 6px; margin-top: 1px; font: 10.5px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tag { flex: none; padding: 0 4px; border: 1px solid var(--line); border-radius: 2px; background: #fff; color: var(--muted); font: 10px/1.5 -apple-system, "PingFang SC", sans-serif; }
+  .state { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .state .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+  .state.running { color: var(--green); }
+  .state.running .dot { background: #12a66a; }
+  .state.stopped { color: var(--muted); }
+  .state.stopped .dot { background: #98a2b3; }
+  .state.unknown { color: var(--amber); }
+  .state.unknown .dot { background: #e6a100; }
+  .pid { margin-left: 4px; color: var(--faint); font: 400 10px var(--mono); }
+  .sub { margin-top: 2px; color: var(--faint); font-size: 10.5px; line-height: 1.3; }
+  .sub.warn { color: var(--amber); }
+  .health { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); }
+  .health .icon { width: 12px; height: 12px; }
+  .health.ready { color: var(--green); }
+  .health.none { color: var(--faint); }
+  .health.unknown { color: var(--amber); }
+  .row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+  .mini-btn { height: 24px; padding: 0 7px; border: 1px solid var(--line-2); border-radius: 3px; background: #fff; color: var(--text); font-size: 11px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+  .mini-btn:hover { background: #fbfcfd; border-color: #b8c2cf; }
+  .mini-btn .icon { width: 11px; height: 11px; }
+  .icon-mini { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+  .icon-mini:hover { background: #f2f4f7; }
+  .icon-mini .icon { width: 14px; height: 14px; }
+  .panel-foot { height: 32px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 11px; color: var(--faint); }
+  .panel-foot .mono { font: 10.5px var(--mono); color: var(--faint); }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-logo" viewBox="0 0 24 24"><path d="m12 2.8 9 5.1-9 5.1-9-5.1 9-5.1Z"/><path d="m3 12 9 5.1 9-5.1M3 16.1l9 5.1 9-5.1"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 9h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2Z"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6m2-10v4h-4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.8 14.1A8.9 8.9 0 0 1 9.9 3.2 9 9 0 1 0 20.8 14.1Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.8 4a6.8 6.8 0 1 0 0 13.6 6.8 6.8 0 0 0 0-13.6ZM16 16l4.5 4.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 12 7-12 7V5Z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><path d="M8 5v4m8 1v4m-5 1v4"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9M8 5.25l8 4.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l3 2"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m4-4 4-4-4-4m-5 4h9"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><svg class="icon"><use href="#i-logo"/></svg></span>
+      <div><strong>JAR Ops</strong><small>运维控制台</small></div>
+    </div>
+    <nav class="side-section" aria-label="工作区">
+      <div class="side-label">工作区</div>
+      <a class="nav-item active" href="#"><svg class="icon"><use href="#i-grid"/></svg>应用管理</a>
+      <a class="nav-item" href="#"><svg class="icon"><use href="#i-terminal"/></svg>日志中心</a>
+      <a class="nav-item" href="#"><svg class="icon"><use href="#i-server"/></svg>中间件监测</a>
+      <a class="nav-item" href="#"><svg class="icon"><use href="#i-activity"/></svg>操作记录</a>
+    </nav>
+    <nav class="side-section" aria-label="业务组">
+      <div class="side-label">业务组<button class="side-add" title="新增业务组"><svg class="icon"><use href="#i-plus"/></svg></button></div>
+      <div id="side-groups"></div>
+    </nav>
+    <div class="side-foot">
+      <span class="avatar">管</span><span class="name">管理员</span>
+      <svg class="icon"><use href="#i-logout"/></svg>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><span>控制台</span><span class="sep">/</span><strong>应用管理</strong></div>
+      <div class="top-right">
+        <span class="env"><svg class="icon"><use href="#i-server"/></svg>生产环境 · prod-01</span>
+        <span class="sync"><i></i>同步于 20:56:12</span>
+        <button class="icon-btn" title="刷新应用状态"><svg class="icon"><use href="#i-refresh"/></svg></button>
+        <button class="icon-btn" title="切换主题"><svg class="icon"><use href="#i-moon"/></svg></button>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="page-head">
+        <div class="title-line">
+          <h1>应用管理</h1>
+          <span class="meta"><span data-count="groups">4</span> 个业务组<span class="dotsep">·</span><span data-count="total">14</span> 个应用</span>
+        </div>
+        <div class="actions">
+          <button class="btn"><svg class="icon"><use href="#i-swap"/></svg>导入 / 导出</button>
+          <button class="btn primary"><svg class="icon"><use href="#i-plus"/></svg>新增应用</button>
+        </div>
+      </div>
+
+      <section class="panel">
+        <div class="toolbar">
+          <div class="tabs" role="tablist">
+            <button class="tab active">全部 <span class="n" data-count="total">14</span></button>
+            <button class="tab">运行中 <span class="n" data-count="running">6</span></button>
+            <button class="tab">已停止 <span class="n" data-count="stopped">6</span></button>
+            <button class="tab">未知 <span class="n" data-count="unknown">2</span></button>
+          </div>
+          <label class="search"><svg class="icon"><use href="#i-search"/></svg><input type="search" placeholder="搜索名称、ID 或路径"></label>
+        </div>
+        <table class="table">
+          <colgroup><col style="width:36%"><col style="width:23%"><col style="width:17%"><col style="width:24%"></colgroup>
+          <thead>
+            <tr><th class="app-col">应用</th><th>运行状态</th><th>健康检查</th><th class="right">操作</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="panel-foot">
+          <span>显示 <span data-count="total">14</span> / <span data-count="total">14</span> 个应用</span>
+          <span class="mono">JAR OPS · prod-01</span>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+  const groups = [
+    { id: 'commerce', name: '交易核心', mode: 'sequential', apps: [
+      { id: 'orders-api', name: '订单服务', state: 'running', pid: 18234, health: 'ready', readyAt: '20:56:10' },
+      { id: 'pay-callback', name: '支付回调', state: 'running', pid: 18411, health: 'ready', readyAt: '20:56:10' },
+      { id: 'cart-service', name: '购物车服务', state: 'stopped', health: 'idle' },
+      { id: 'billing-worker', name: '计费任务', state: 'stopped', health: 'idle' }
+    ] },
+    { id: 'data', name: '数据与报表', mode: 'parallel', apps: [
+      { id: 'report-jobs', name: '报表任务', state: 'stopped', health: 'idle' },
+      { id: 'data-sync', name: '数据同步', state: 'unknown', health: 'unknown', reason: '状态脚本输出无效，请检查 status --json' },
+      { id: 'archive-cleaner', name: '归档清理', state: 'running', pid: 18890, health: 'unconfigured', script: true }
+    ] },
+    { id: 'platform', name: '基础平台', mode: 'sequential', apps: [
+      { id: 'gateway', name: 'API 网关', state: 'running', pid: 19002, health: 'ready', readyAt: '20:56:10' },
+      { id: 'auth-center', name: '认证中心', state: 'running', pid: 19044, health: 'ready', readyAt: '20:56:10' },
+      { id: 'config-center', name: '配置中心', state: 'running', pid: 19088, health: 'ready', readyAt: '20:56:10' },
+      { id: 'mq-broker', name: '消息代理', state: 'stopped', health: 'idle' },
+      { id: 'scheduler', name: '任务调度', state: 'stopped', health: 'idle' }
+    ] },
+    { id: 'backoffice', name: '运营后台', mode: 'parallel', apps: [
+      { id: 'admin-web', name: '管理后台', state: 'stopped', health: 'idle' },
+      { id: 'ops-report', name: '运营报表', state: 'unknown', health: 'unknown', reason: '进程未被面板托管，状态待确认', script: true }
+    ] }
+  ];
+  const stateText = { running: '运行中', stopped: '已停止', unknown: '未知' };
+  const flat = groups.flatMap(g => g.apps);
+  const counts = {
+    groups: groups.length,
+    total: flat.length,
+    running: flat.filter(a => a.state === 'running').length,
+    stopped: flat.filter(a => a.state === 'stopped').length,
+    unknown: flat.filter(a => a.state === 'unknown').length
+  };
+  document.querySelectorAll('[data-count]').forEach(el => { el.textContent = counts[el.dataset.count]; });
+  document.getElementById('side-groups').innerHTML = groups.map(g =>
+    `<a class="group-item" href="#"><svg class="icon"><use href="#i-folder"/></svg>${g.name}<span class="count">${g.apps.length}</span></a>`
+  ).join('');
+
+  function healthCell(app) {
+    if (app.health === 'ready') return `<span class="health ready"><svg class="icon"><use href="#i-check"/></svg>就绪</span><div class="sub">最近检测 ${app.readyAt}</div>`;
+    if (app.health === 'unknown') return `<span class="health unknown">未确认</span>`;
+    if (app.health === 'unconfigured') return `<span class="health none">未配置</span>`;
+    return `<span class="health none">—</span>`;
+  }
+  function actionCell(app) {
+    let lifecycle = '';
+    if (app.state === 'running') lifecycle = `<button class="mini-btn"><svg class="icon"><use href="#i-stop"/></svg>停止</button>`;
+    if (app.state === 'stopped') lifecycle = `<button class="mini-btn"><svg class="icon"><use href="#i-play"/></svg>启动</button>`;
+    return `${lifecycle}<button class="mini-btn"><svg class="icon"><use href="#i-terminal"/></svg>日志</button><button class="icon-mini" title="更多操作"><svg class="icon"><use href="#i-more"/></svg></button>`;
+  }
+  function rowHtml(app, index, group) {
+    const order = group.mode === 'sequential'
+      ? `<span class="order">${index + 1}</span>`
+      : `<span class="order"><svg class="icon"><use href="#i-box"/></svg></span>`;
+    return `<tr class="app-row">
+      <td class="app-col"><div class="app-cell">${order}<div class="txt"><span class="app-name">${app.name}</span><span class="app-id">${app.id}${app.script ? '<span class="tag">项目脚本</span>' : ''}</span></div></div></td>
+      <td><div class="state ${app.state}"><span class="dot"></span>${stateText[app.state]}${app.pid ? `<span class="pid">PID ${app.pid}</span>` : ''}</div>${app.reason ? `<div class="sub warn">${app.reason}</div>` : ''}</td>
+      <td>${healthCell(app)}</td>
+      <td class="right"><div class="row-actions">${actionCell(app)}</div></td>
+    </tr>`;
+  }
+  document.getElementById('rows').innerHTML = groups.map(g => `
+    <tr class="group-row"><td colspan="4"><div class="group-inner">
+      <svg class="icon caret"><use href="#i-down"/></svg>
+      <svg class="icon folder"><use href="#i-folder"/></svg>
+      <span class="group-name">${g.name}</span>
+      <span class="group-count">${g.apps.length} 个应用</span>
+      <span class="group-mode">${g.mode === 'sequential' ? '顺序启动' : '同时启动'}</span>
+      <div class="group-actions">
+        <button class="link-btn">整组操作<svg class="icon"><use href="#i-down"/></svg></button>
+        <button class="link-btn muted"><svg class="icon"><use href="#i-settings"/></svg>组设置</button>
+      </div>
+    </div></td></tr>
+    ${g.apps.map((app, index) => rowHtml(app, index, g)).join('')}
+  `).join('');
+</script>
+</body>
+</html>

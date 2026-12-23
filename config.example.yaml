@@ -1,0 +1,17 @@
+server:
+  # Timezone for timestamps without an explicit offset; defaults to host timezone.
+  # log_timezone: Asia/Shanghai
+  listen: 127.0.0.1:8080
+  # Set the administrator password in your local config.yaml with mode 0600.
+  password: ''
+  # Relative paths are resolved from this config file's directory.
+  db_path: ./data/jar-ops.db
+  # Maximum bytes per JAR (200 MiB by default, range 1 MiB to 2 GiB).
+  # max_upload_bytes: 209715200
+  # Set to the browser-facing HTTPS origin when a reverse proxy terminates TLS.
+  # public_origin: https://ops.example
+  # Reverse proxy addresses allowed to set X-Forwarded-For / X-Real-IP. Leave
+  # empty for direct access (for example SSH port forwarding), otherwise the
+  # login rate limit would count every visitor under the proxy's address.
+  # trusted_proxies:
+  #   - 127.0.0.1

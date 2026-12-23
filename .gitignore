@@ -1,0 +1,8 @@
+.DS_Store
+/web/node_modules/
+/web/dist/
+/internal/web/dist/
+/config.yaml
+/data/
+/jar-ops
+/release/

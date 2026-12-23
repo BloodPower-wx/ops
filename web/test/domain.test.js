@@ -1,0 +1,110 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  aggregateStatus,
+  canDeleteService,
+  formatStatus,
+  formatLaunchCommand,
+  hasAuthenticatedSession,
+  isTerminalJobState,
+  normalizeLogEvent,
+  serviceRegistrationPayload,
+  splitLaunchArgument,
+} from '../src/domain.js'
+
+test('aggregateStatus reports the state shared by every service', () => {
+  assert.equal(aggregateStatus([{ status: 'running' }, { status: 'running' }]), 'running')
+  assert.equal(aggregateStatus([{ status: 'stopped' }, { status: 'stopped' }]), 'stopped')
+})
+
+test('aggregateStatus reports mixed or missing service states as unknown', () => {
+  assert.equal(aggregateStatus([{ status: 'running' }, { status: 'stopped' }]), 'unknown')
+  assert.equal(aggregateStatus([]), 'unknown')
+  assert.equal(aggregateStatus([{ status: 'starting' }]), 'unknown')
+})
+
+test('formatStatus gives every supported and fallback state readable text', () => {
+  assert.equal(formatStatus('running'), '运行中')
+  assert.equal(formatStatus('stopped'), '已停止')
+  assert.equal(formatStatus('unknown'), '未知')
+  assert.equal(formatStatus('starting'), '未知')
+})
+
+test('hasAuthenticatedSession trusts only an explicit authenticated session response', () => {
+  assert.equal(hasAuthenticatedSession({ authenticated: true }), true)
+  assert.equal(hasAuthenticatedSession({ authenticated: false }), false)
+  assert.equal(hasAuthenticatedSession({}), false)
+})
+
+test('isTerminalJobState keeps active jobs observable and recognizes completed outcomes', () => {
+  assert.equal(isTerminalJobState('queued'), false)
+  assert.equal(isTerminalJobState('running'), false)
+  assert.equal(isTerminalJobState('succeeded'), true)
+  assert.equal(isTerminalJobState('failed'), true)
+})
+
+test('canDeleteService allows only stopped services without active jobs', () => {
+  assert.equal(canDeleteService({ status: 'stopped' }, false), true)
+  assert.equal(canDeleteService({ status: 'stopped' }, true), false)
+  assert.equal(canDeleteService({ status: 'running' }, false), false)
+  assert.equal(canDeleteService({ status: 'unknown' }, false), false)
+})
+
+test('serviceRegistrationPayload trims required fields and omits an empty rotation marker', () => {
+  const draft = { id: ' worker ', name: ' Worker ', groupId: 'jobs', appDir: ' /srv/worker ', log: ' /srv/worker/app.log ', rotationMarker: '  ' }
+  assert.deepEqual(serviceRegistrationPayload(draft), {
+    id: 'worker',
+    name: 'Worker',
+    groupId: 'jobs',
+    appDir: '/srv/worker',
+    log: '/srv/worker/app.log',
+  })
+})
+
+test('normalizeLogEvent accepts text and JSON snapshot or line event shapes', () => {
+  assert.deepEqual(normalizeLogEvent('snapshot', '{"lines":["first", "second"]}'), ['first', 'second'])
+  assert.deepEqual(normalizeLogEvent('snapshot', 'plain line'), ['plain line'])
+  assert.deepEqual(normalizeLogEvent('line', '{"line":"new line"}'), ['new line'])
+  assert.deepEqual(normalizeLogEvent('line', 'raw line'), ['raw line'])
+  assert.deepEqual(normalizeLogEvent('other', 'ignored'), [])
+})
+
+test('launch argument labels separate values without treating positional arguments as options', () => {
+  assert.deepEqual(splitLaunchArgument('-Xmx512m'), { name: '-Xmx', value: '512m' })
+  assert.deepEqual(splitLaunchArgument('-Dmessage=first=second'), { name: '-Dmessage', value: 'first=second' })
+  assert.deepEqual(splitLaunchArgument('--spring.profiles.active='), { name: '--spring.profiles.active', value: '' })
+  assert.deepEqual(splitLaunchArgument('-XX:+UseG1GC'), { name: '-XX:+UseG1GC', value: null })
+  assert.deepEqual(splitLaunchArgument('first=second'), { name: 'first=second', value: null })
+})
+
+test('launch preview preserves token order, spaces, quotes and literal shell characters', () => {
+  const settings = { java: '/opt/jdk 17/bin/java', jar: 'lib/app.jar' }
+  const args = { jvmArgs: ['-Xmx512m', "-Dname=O'Reilly"], appArgs: ['--message=$(date)', 'two words'] }
+  assert.equal(formatLaunchCommand(settings, args, '/srv/my app'),
+    `cd -- '/srv/my app' && '/opt/jdk 17/bin/java' -Xmx512m '-Dname=O'"'"'Reilly' -jar lib/app.jar '--message=$(date)' 'two words'`)
+})
+
+test('lifecycle actions follow service state and busy status', async () => {
+  const { canRunAction } = await import('../src/domain.js')
+  assert.equal(canRunAction('stopped', 'start', false), true)
+  assert.equal(canRunAction('running', 'start', false), false)
+  assert.equal(canRunAction('running', 'stop', false), true)
+  assert.equal(canRunAction('running', 'restart', true), false)
+  assert.equal(canRunAction('unknown', 'start', false), false)
+})
+
+test('updating a common JVM option preserves unrelated argument order and values', async () => {
+  const { setLaunchOption } = await import('../src/domain.js')
+  assert.deepEqual(setLaunchOption(['-Dkey=hello world', '-Xmx512m', '-Xss1m'], '-Xmx', '1024m'), ['-Dkey=hello world', '-Xmx1024m', '-Xss1m'])
+  assert.deepEqual(setLaunchOption(['-Dkey=hello world'], '-Xms', ''), ['-Dkey=hello world'])
+})
+
+test('log workspace query selects distinct applications up to four', async () => {
+ const { logSelection } = await import('../src/domain.js')
+ assert.deepEqual(logSelection('?app=a&app=a&app=b&app=c&app=d&app=e'), ['a', 'b', 'c', 'd'])
+})
+
+test('configuration diff identifies added, removed, and unchanged lines', async () => {
+ const { diffLines } = await import('../src/domain.js')
+ assert.deepEqual(diffLines('one\ntwo\nthree', 'one\nnew\nthree').map(item => [item.type, item.text]), [['same','one'], ['remove','two'], ['add','new'], ['same','three']])
+})

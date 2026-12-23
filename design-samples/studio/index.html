@@ -1,0 +1,1874 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>JAR Ops · 运行视图</title>
+  <style>
+    *{box-sizing:border-box}
+    html{scrollbar-gutter:stable}
+    body{
+      margin:0;
+      --bg:#f6f7f7;--paper:#fff;--ink:#192526;--muted:#657274;--faint:#899698;
+      --line:#dfe4e4;--soft:#eff2f2;--ok:#087e63;--red:#be442c;--warn:#99600a;--warn-bg:#fff5ee;
+      --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+      background:var(--bg);color:var(--ink);
+      font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+      -webkit-font-smoothing:antialiased;
+    }
+    body.dark{
+      --bg:#101417;--paper:#161c20;--ink:#e3eaed;--muted:#9caeb7;--faint:#73878d;
+      --line:#30393d;--soft:#20282e;--ok:#66d2ad;--red:#ff917b;--warn:#e3b675;--warn-bg:#362420;
+    }
+    button,input,select{font:inherit;color:inherit;background:none;border:0}
+    button,a,select{cursor:pointer}
+    button{padding:0}
+    a{color:inherit;text-decoration:none}
+    button:disabled{cursor:default}
+    svg{flex:none;vertical-align:middle}
+    :focus-visible{outline:2px solid #4ab398;outline-offset:2px}
+    [hidden]{display:none!important}
+    option{background:var(--paper);color:var(--ink)}
+
+    .flex,.space,.brand,.state,.svc,.legend,.bar,.row,.key,.rail a,.logbar{display:flex;align-items:center;gap:12px}
+    .space{justify-content:space-between}
+    .right{margin-left:auto}
+
+    header{display:flex;align-items:center;height:66px;padding:0 4%;gap:48px;background:var(--paper);border-bottom:1px solid var(--line)}
+    .brand{font:700 19px Arial;letter-spacing:-.7px;gap:9px;white-space:nowrap}
+    .brand svg{background:#123e35;border-radius:7px}
+    .dark .brand svg{background:#254c43}
+    header nav{display:flex;align-items:center;height:100%;gap:32px}
+    header nav a{height:100%;display:flex;align-items:center;gap:8px;color:var(--muted);border-bottom:2px solid transparent;font-weight:500;white-space:nowrap}
+    header nav a.on{border-color:var(--ok);color:var(--ink);font-weight:650}
+    header nav a:hover{a color:var(--ok)}
+    .host{font-size:13px;gap:8px;white-space:nowrap}
+    .host:after{content:"";height:18px;border-right:1px solid var(--line);margin:0 8px}
+    .avatar{width:30px;height:30px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-weight:600;font-size:12px;flex:none}
+    .icon-btn{width:30px;height:30px;border-radius:5px;color:var(--muted);display:grid;place-items:center;flex:none}
+    .icon-btn:hover{background:var(--soft);color:var(--ink)}
+
+    #tags{min-height:42px;padding:6px 4%;display:flex;align-items:center;gap:10px;background:var(--soft);border-bottom:1px solid var(--line)}
+    .taglist{display:flex;align-items:center;gap:5px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:thin;padding:1px 0}
+    .tag-item{display:inline-flex;align-items:center;flex:none;height:29px;border:1px solid transparent;border-radius:5px;color:var(--muted);font-size:12px;white-space:nowrap}
+    .tag-item:hover{background:color-mix(in srgb,var(--paper) 65%,transparent);color:var(--ink)}
+    .tag-item.active{background:var(--paper);border-color:var(--line);color:var(--ink);font-weight:600;box-shadow:inset 0 2px 0 var(--ok)}
+    .tag-btn{height:27px;max-width:220px;display:inline-flex;align-items:center;gap:6px;padding:0 8px 0 8px;color:inherit;font-size:12px}
+    .tag-item.active .tag-btn{padding-right:8px}
+    .tag-item:not(.active) .tag-btn:hover{color:var(--ink)}
+    .tag-btn svg{width:14px;height:14px;color:var(--muted);flex:none}
+    .tag-item.active .tag-btn svg{color:var(--ok)}
+    .tag-title{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis}
+    .tag-close{width:20px;height:27px;display:grid;place-items:center;border-radius:3px;color:var(--muted);font:16px/1 Arial;flex:none}
+    .tag-close:hover{background:var(--soft);color:var(--red)}
+    .tag-actions{display:flex;align-items:center;gap:4px;flex:none}
+    .tag-actions button{height:27px;padding:0 8px;border-radius:4px;font-size:11px;color:var(--muted);white-space:nowrap}
+    .tag-actions button:hover{background:var(--paper);color:var(--ink)}
+    .tag-actions button:disabled:hover{background:transparent;color:var(--muted)}
+    .tag-actions button:disabled{opacity:.4}
+    .tag-btn:focus-visible,.tag-close:focus-visible,.tag-actions button:focus-visible{outline:2px solid #4ab398;outline-offset:1px}
+
+    main{max-width:1520px;padding:28px 4% 28px;margin:auto}
+    h1,h2,h3,p{margin:0}
+    h1{font-size:26px;line-height:1.22;letter-spacing:-.7px;font-weight:650}
+    h2{font-size:16px;font-weight:620}
+    small,.muted,.back{color:var(--muted);font-size:13px}
+    code,.mono,time{font:13px/1.6 var(--mono);font-variant-numeric:tabular-nums}
+    .meta{font-size:13px;color:var(--muted);font-weight:400;letter-spacing:0}
+    .title-group{gap:12px;flex-wrap:wrap}
+
+    .tool{height:35px;padding:0 12px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font-size:13px;gap:7px;white-space:nowrap}
+    .tool:hover{background:var(--soft)}
+    .tool.primary{background:var(--ink);color:var(--paper);border-color:transparent}
+    .tool.primary:hover{background:var(--ok);color:#fff}
+    .tool.danger{color:var(--red)}
+    .tool.danger:hover{border-color:var(--red);background:var(--warn-bg)}
+
+    .legend{gap:24px;margin:18px 0 14px}
+    .state{gap:7px;font-size:13px;white-space:nowrap}
+    .dot{width:8px;height:8px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
+    .good{color:var(--ok)}.bad{color:var(--red)}.off{color:var(--muted)}.warn{color:var(--warn)}
+    .off .dot{background:none;border:1.5px solid}
+    .legend b{font:600 15px Arial;margin-left:1px}
+    .legend button{border-bottom:2px solid transparent;padding:6px 0}
+    .legend button:hover{color:var(--ink)}
+    .legend button.active{border-color:currentColor}
+    .search{position:relative}
+    .search svg{position:absolute;left:11px;top:9px;color:var(--muted);pointer-events:none}
+    .search input{width:226px;height:35px;padding:0 12px 0 34px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font-size:13px}
+    .search input::placeholder{color:var(--faint)}
+    .search input:focus{outline:none;border-color:#7fb5a5;box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 13%,transparent)}
+
+    .board,.panel{background:var(--paper);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+    .board .empty{border:0}
+    .group{display:flex;align-items:stretch}
+    .group+.group{border-top:1px solid var(--line)}
+    .group-head{width:16%;padding:20px 20px;background:color-mix(in srgb,var(--soft) 45%,var(--paper));border-right:1px solid var(--line);flex:none}
+    .group-head h2{margin:5px 0}
+    .idx{font:12px var(--mono);color:var(--muted)}
+    .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));flex:1;min-width:0;margin:-1px 0 0 -1px}
+    .svc{display:block;min-width:0;padding:18px 20px 16px;position:relative;background:var(--paper);border-left:1px solid var(--line);border-top:1px solid var(--line)}
+    .svc:hover{background:var(--soft)}
+    .svc:hover strong{color:var(--ok)}
+    .svc.alert{background:var(--warn-bg);box-shadow:inset 0 3px 0 var(--red)}
+    .svc strong{font-size:15px;font-weight:600}
+    .svc code{display:block;color:var(--muted);font-size:12px;margin:3px 0 14px}
+    .svc .state{font-size:13px}
+    .strip{display:flex;gap:2px;height:18px}
+    .strip i{flex:1;background:#67b6a0;border-radius:1px;min-width:1px}
+    .strip i.zero{background:#dce2e2}
+    .dark .strip i.zero{background:#3b494f}
+    .strip i.fail{background:#da6045}
+    .svc-note{margin-top:8px;font-size:11px;line-height:1.4;color:var(--muted)}
+    .svc-note.bad{color:var(--red)}
+    .svc-note.warn{color:var(--warn)}
+    .svc-note.off{color:var(--faint)}
+    .caption{margin-top:14px;display:flex;gap:16px;align-items:center;font-size:12px;color:var(--muted);flex-wrap:wrap}
+    .caption i{display:inline-block;width:6px;height:11px;margin-right:5px;vertical-align:-1px}
+    .empty{padding:50px;text-align:center;color:var(--muted)}
+    .empty .tool{margin-top:12px;display:inline-flex}
+
+    .back{display:inline-flex;align-items:center;gap:8px;margin-bottom:20px}
+    .back:hover{color:var(--ok)}
+    .split{display:grid;grid-template-columns:258px minmax(0,1fr);gap:24px;align-items:start}
+    .rail{max-height:calc(100vh - 190px);overflow:auto;scrollbar-width:thin;align-self:start}
+    .rail h2{padding:17px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--paper);z-index:1}
+    .rail-title{display:flex;align-items:center;gap:7px;padding:12px 16px 4px;color:var(--muted);font-size:11px}
+    .rail a{padding:9px 16px;gap:10px}
+    .rail a:hover{background:var(--soft)}
+    .rail a+a{border-top:1px solid var(--line)}
+    .rail a.selected{background:var(--soft);box-shadow:inset 3px 0 var(--ok)}
+    .rail code{display:block;font-size:11px;color:var(--muted);line-height:1.45}
+    .rail strong{font-size:13px;font-weight:550;line-height:1.4}
+    .detail{min-width:0;padding:6px 0}
+    .detail h1{font-size:24px}
+    .detail-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .hint{font-size:12px;color:var(--muted);margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .panelhead{padding:17px 20px;border-bottom:1px solid var(--line)}
+    .detail .panel{margin-top:20px}
+    .notice{margin-top:20px;border-left:3px solid var(--red);background:var(--warn-bg);padding:14px 18px;font-size:13px}
+    .notice p{margin-top:4px}
+    .notice-link{display:inline-flex;align-items:center;gap:5px;margin-top:9px;font-size:12px;color:var(--red);font-weight:600}
+    .notice-link:hover{text-decoration:underline}
+    .stats{display:grid;grid-template-columns:repeat(4,1fr);padding:18px 22px;gap:14px}
+    .stats span{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+    .stats b{font:600 18px Arial}
+    .plot{padding:10px 18px 20px}
+    .plot-wrap{display:flex;gap:10px;align-items:stretch}
+    .y-axis{display:flex;flex-direction:column;justify-content:space-between;padding:0 0 22px;color:var(--muted);font:11px/1 var(--mono)}
+    .plot-body{flex:1;min-width:0}
+    .plot svg{width:100%;height:172px;display:block}
+    .plot-grid{stroke:var(--line);fill:none}
+    .plot-line{stroke:var(--ok);stroke-width:2;fill:none;stroke-linejoin:round;stroke-linecap:round}
+    .plot-area{fill:var(--ok);opacity:.06}
+    .timeout-region{fill:var(--red);opacity:.11}
+    .ticks{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--muted);margin-top:2px}
+    .row{padding:15px 20px;gap:24px;font-size:13px}
+    .row+.row{border-top:1px solid var(--line)}
+    .row time,.event time{color:var(--muted)}
+    .row .event-text{flex:1;min-width:0}
+    .row .right{font-size:12px}
+    .plot-empty{padding:42px 20px;text-align:center;color:var(--muted);font-size:13px}
+
+    .logbar{margin:22px 0 16px;flex-wrap:wrap}
+    .logbar select{height:35px;padding:0 12px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font-size:13px}
+    .timeline{height:88px;display:flex;gap:3px;align-items:end;border-bottom:1px solid var(--line);margin:0 20px 7px}
+    .timeline i{flex:1;background:#446275;border-radius:1px 1px 0 0;min-width:1px}
+    .timeline i.hot{background:var(--red)}
+    .timeline i.zero{height:2px!important;background:#33444b}
+    .loggrid{display:grid;grid-template-columns:minmax(0,1fr) 310px;margin-top:20px;min-height:420px}
+    .events{min-width:0;overflow:auto}
+    .events-head{display:grid;grid-template-columns:72px 44px minmax(0,1fr);gap:12px;padding:13px 18px;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);min-width:650px}
+    .event{display:grid;grid-template-columns:72px 44px minmax(0,1fr);gap:12px;align-items:start;width:100%;min-width:650px;font:12px/1.7 var(--mono);text-align:left;padding:9px 16px;border-left:3px solid transparent;color:var(--ink)}
+    .event:hover{background:var(--soft)}
+    .event em{font-style:normal;color:#82b8d5}
+    .dark .event em{color:#82b8d5}
+    .event em.ERROR{color:var(--red)}
+    .event em.WARN{color:#d7a357}
+    .event.selected{background:var(--warn-bg);border-color:var(--red)}
+    .inspector{border-left:1px solid var(--line);background:#1b2227;padding:19px;color:#e5ecef}
+    .inspector .muted,.inspector small{color:#97a8b2}
+    .inspector p{margin:18px 0 4px;font-size:12px;color:#97a8b2}
+    .inspector code{overflow-wrap:anywhere;white-space:pre-wrap;font-size:12px}
+    .inspector h2{overflow-wrap:anywhere;margin-top:14px}
+    .inspector .inspector-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .loggrid .panelhead{padding:13px 18px}
+    .dark option{background:var(--paper)}
+    .small{font-size:12px}
+
+    dialog.ops-dialog{border:1px solid var(--line);border-radius:10px;padding:0;background:var(--paper);color:var(--ink);width:min(420px,calc(100vw - 32px));box-shadow:0 22px 60px rgba(9,17,17,.22)}
+    dialog.ops-dialog::backdrop{background:rgba(9,17,17,.46)}
+    .dialog-body{padding:22px}
+    .dialog-title{font-size:17px;font-weight:650;letter-spacing:-.2px;line-height:1.4}
+    .dialog-copy{color:var(--muted);font-size:13px;margin-top:8px;line-height:1.7}
+    .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+
+    .toast{position:fixed;right:24px;bottom:24px;z-index:200;background:#1f2a2a;color:#fff;padding:10px 14px;border-radius:7px;font-size:12.5px;box-shadow:0 10px 28px rgba(0,0,0,.18);opacity:0;transform:translateY(6px);pointer-events:none;transition:opacity .18s ease,transform .18s ease;max-width:min(360px,calc(100vw - 32px))}
+    .dark .toast{background:#e4ecea;color:#172220}
+    .toast.show{opacity:1;transform:none}
+    .ctx{position:fixed;z-index:210;min-width:160px;padding:4px;background:var(--paper);border:1px solid var(--line);border-radius:7px;box-shadow:0 12px 32px rgba(9,17,17,.16);font-size:12px}
+    .ctx button{display:block;width:100%;padding:7px 10px;border-radius:4px;text-align:left}
+    .ctx button:hover{background:var(--soft)}
+    .ctx button:disabled{opacity:.4}
+    .ctx button:disabled:hover{background:transparent}
+
+    .page-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+    .group-head{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+    .group-head .idx,.group-head h2,.group-head .group-mode-line{margin:0}
+    .group-mode-line{font-size:13px;color:var(--muted)}
+    .group-head .action-menu{margin-top:10px}
+    .action-menu{position:relative;display:inline-block}
+    .action-menu summary{list-style:none;display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none}
+    .action-menu summary::-webkit-details-marker{display:none}
+    .action-menu summary:hover,.action-menu[open] summary{color:var(--ink)}
+    .action-menu .menu{position:absolute;left:0;top:26px;z-index:20;min-width:150px;padding:4px;background:var(--paper);border:1px solid var(--line);border-radius:7px;box-shadow:0 12px 32px rgba(9,17,17,.16);display:grid;gap:2px}
+    .action-menu .menu button{text-align:left;padding:7px 10px;border-radius:4px;font-size:12px;white-space:nowrap}
+    .action-menu .menu button:hover{background:var(--soft)}
+    .action-menu .menu button:disabled{opacity:.4}
+    .empty-group{flex:1;display:flex;align-items:center;gap:14px;padding:24px 20px;color:var(--muted);font-size:13px}
+
+    dialog.ops-dialog.wide{width:min(640px,calc(100vw - 32px))}
+    .dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+    .dialog-head .icon-btn{font:20px/1 Arial;margin:-4px -4px 0 0}
+    .field{display:grid;gap:6px;margin-top:14px}
+    .field>label{font-size:12px;color:var(--muted)}
+    .field input,.field select,.field textarea{width:100%;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--paper);font-size:13px}
+    .field input,.field select{height:35px}
+    .field textarea{min-height:150px;padding:10px;font:12px/1.6 var(--mono);resize:vertical}
+    .field input:focus,.field select:focus,.field textarea:focus{outline:none;border-color:#7fb5a5;box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 13%,transparent)}
+    .field small,.field-hint{font-size:11px;color:var(--faint);line-height:1.55}
+    .field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    .field-check{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;color:var(--muted)}
+    .field-check input{width:15px;height:15px;padding:0}
+    .order-list{display:grid;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+    .order-row{display:flex;align-items:center;gap:8px;padding:8px 10px;font-size:13px}
+    .order-row+.order-row{border-top:1px solid var(--line)}
+    .order-row .order-text{flex:1;min-width:0}
+    .order-row strong{display:block;font-weight:550}
+    .order-row code{font-size:11px;color:var(--muted)}
+    .order-row .tool{height:27px;padding:0 8px;font-size:11px}
+
+    .settings-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:20px}
+    .settings-top{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:20px}
+    .settings-top .detail-actions{margin-top:2px}
+    .arg-list{display:grid;gap:8px;padding:14px 20px}
+    .arg-row{display:flex;align-items:center;gap:8px}
+    .arg-row input{flex:1;min-width:0;height:35px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--soft);font:13px var(--mono)}
+    .arg-row input:focus{outline:none;border-color:#7fb5a5;box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 13%,transparent)}
+    .arg-foot{padding:0 20px 16px}
+
+    .activity-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:18px 0 16px}
+    .activity-toolbar select{height:35px;padding:0 10px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font-size:13px}
+    .activity-layout{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;align-items:start}
+    .task-head,.task-row{display:grid;grid-template-columns:86px 96px minmax(0,1fr) 104px 78px;gap:12px;align-items:center;padding:0 16px}
+    .task-head{height:36px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--soft) 45%,var(--paper));font-size:12px;color:var(--muted)}
+    .task-row{width:100%;min-height:47px;border-bottom:1px solid var(--line);text-align:left;font-size:13px}
+    .task-row:last-child{border-bottom:0}
+    .task-row:hover{background:var(--soft)}
+    .task-row.selected{background:var(--soft);box-shadow:inset 3px 0 var(--ok)}
+    .task-row time{font-size:12px;color:var(--muted)}
+    .task-target{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .task-target strong{font-weight:550}
+    .task-target code{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
+    .task-target a:hover{color:var(--ok)}
+    .task-duration{font:12px var(--mono);color:var(--muted);white-space:nowrap}
+    .task-detail .panelhead h2{font-size:15px}
+    .task-detail .panelhead .state{font-size:12px}
+    .task-summary{display:grid;grid-template-columns:1fr 1fr;gap:14px 18px;padding:18px 20px;border-bottom:1px solid var(--line)}
+    .task-summary span,.jar-block span,.stat-label{display:block;margin-bottom:5px;color:var(--muted);font-size:12px}
+    .task-summary b{font-size:13px;font-weight:550}
+    .task-summary code{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
+    .task-steps{padding:18px 20px;border-bottom:1px solid var(--line)}
+    .task-steps h3{margin:0 0 10px;font-size:13px;font-weight:650}
+    .task-step{display:flex;align-items:flex-start;gap:9px;padding:8px 0;border-top:1px solid var(--line)}
+    .task-step:first-of-type{border-top:0;padding-top:4px}
+    .task-step .dot{margin-top:5px}
+    .task-step-main{flex:1;min-width:0;font-size:12.5px}
+    .task-step-main time{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
+    .task-step-state{color:var(--muted);font-size:11px;white-space:nowrap}
+    .task-error{padding:16px 20px;background:var(--warn-bg);color:var(--red);font-size:12.5px;line-height:1.6}
+    .task-error a{display:inline-flex;align-items:center;gap:5px;margin-top:6px;font-weight:600}
+    .task-error a:hover{text-decoration:underline}
+
+    .monitor-head,.monitor-row{display:grid;grid-template-columns:minmax(0,1.4fr) 112px minmax(0,1fr) 90px 132px;gap:14px;align-items:center;padding:0 18px}
+    .monitor-head{height:36px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--soft) 45%,var(--paper));font-size:12px;color:var(--muted)}
+    .monitor-row{min-height:59px;border-bottom:1px solid var(--line);font-size:13px}
+    .monitor-row:last-child{border-bottom:0}
+    .monitor-row:hover{background:var(--soft)}
+    .monitor-name strong{display:block;font-weight:550}
+    .monitor-name code{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
+    .monitor-row .tool{height:27px;padding:0 8px;font-size:11px}
+    .monitor-actions{display:flex;justify-content:flex-end;gap:8px}
+    .monitor-address{font:12px var(--mono);color:var(--text);overflow-wrap:anywhere}
+    .monitor-check small{display:block;margin-top:2px;color:var(--muted);font-size:11px}
+
+    .files-layout{display:grid;grid-template-columns:230px minmax(0,1fr) 340px;gap:20px;align-items:start}
+    .file-tree{padding:8px}
+    .file-group-label{padding:12px 10px 4px;color:var(--faint);font-size:11px}
+    .file-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 10px;border-radius:5px;font-size:12.5px;color:var(--muted)}
+    .file-item:hover{background:var(--soft);color:var(--ink)}
+    .file-item.selected{background:var(--soft);color:var(--ink);font-weight:600;box-shadow:inset 2px 0 var(--ok)}
+    .file-item svg{width:14px;height:14px;color:var(--faint)}
+    .file-item.selected svg{color:var(--ok)}
+    .file-editor-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
+    .file-editor-head code{font-size:12px;overflow-wrap:anywhere}
+    .file-code{margin:0;padding:20px;max-height:430px;overflow:auto;white-space:pre;font:12px/1.75 var(--mono);color:var(--ink)}
+    .file-message{padding:72px 24px;text-align:center;color:var(--muted);font-size:13px}
+    .file-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+    .file-footer .tool{flex:none}
+    .jar-block{padding:16px 20px;border-bottom:1px solid var(--line)}
+    .jar-block:last-of-type{border-bottom:0}
+    .jar-block small{display:block;margin-top:4px;font-size:11px}
+    .jar-hash{display:block;margin-top:4px;font:11.5px/1.6 var(--mono);color:var(--muted);overflow-wrap:anywhere}
+    .jar-version-tag{display:inline-flex;align-items:center;gap:5px;margin-top:8px;font-size:11px}
+    .jar-actions{display:flex;gap:8px;padding:16px 20px}
+    .jar-actions .tool{flex:1;justify-content:center}
+    .files-jar-note{margin:0 20px 16px;padding:10px 12px;border-radius:5px;background:var(--warn-bg);color:var(--warn);font-size:12px;line-height:1.6}
+
+    @media(max-width:1120px){
+      .group-head{width:20%}
+      .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+      .svc{border-bottom:1px solid var(--line)}
+      .loggrid{grid-template-columns:1fr}
+      .inspector{border-left:0;border-top:1px solid #2b3c41}
+      .split{grid-template-columns:210px minmax(0,1fr)}
+      .stats{grid-template-columns:1fr 1fr}
+      .legend{gap:14px}
+      .activity-layout{grid-template-columns:1fr}
+      .files-layout{grid-template-columns:220px minmax(0,1fr)}
+      .files-layout .jar-panel{grid-column:1/-1}
+    }
+    @media(prefers-reduced-motion:reduce){
+      .toast{transition:none}
+    }
+  </style>
+</head>
+<body>
+  <header id="header"></header>
+  <div id="tags" aria-label="已打开的页签"></div>
+  <main id="main" role="tabpanel"></main>
+
+  <dialog id="action-dialog" class="ops-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-body">
+      <h2 class="dialog-title" id="dialog-title"></h2>
+      <p class="dialog-copy" id="dialog-copy"></p>
+      <div class="dialog-actions">
+        <button class="tool" type="button" id="dialog-cancel">取消</button>
+        <button class="tool primary" type="button" id="dialog-confirm"></button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="form-dialog" class="ops-dialog" aria-labelledby="form-dialog-title">
+    <div class="dialog-body" id="form-dialog-body"></div>
+  </dialog>
+
+  <div id="ctx" class="ctx" role="menu" aria-label="页签操作" hidden>
+    <button type="button" role="menuitem" data-ctx="refresh">刷新当前页</button>
+    <button type="button" role="menuitem" data-ctx="close">关闭当前</button>
+    <button type="button" role="menuitem" data-ctx="others">关闭其他</button>
+    <button type="button" role="menuitem" data-ctx="all">关闭全部</button>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const $ = selector => document.querySelector(selector);
+    const paths = {
+      grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+      pulse: 'M2 12h5l3-9 4 18 3-9h5',
+      log: 'M3 4h18v16H3z M7 9l3 3-3 3m6 0h4',
+      host: 'M3 4h18v6H3z M3 14h18v6H3z M6 7h1m-1 10h1',
+      search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+      arrow: 'M4 12h16m-6-6 6 6-6 6',
+      back: 'M20 12H4m6-6-6 6 6 6',
+      refresh: 'M20 11a8 8 0 1 0-2 6m2-10v4h-4',
+      play: 'm8 5 12 7-12 7V5Z',
+      stop: 'M6 6h12v12H6z',
+      restart: 'M20 11a8 8 0 1 0-2 6m2-10v4h-4',
+      chevron: 'm9 6 6 6-6 6',
+      clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l3 2',
+      plus: 'M12 5v14M5 12h14',
+      swap: 'M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4',
+      folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
+      settings: 'M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-5 1v4',
+      upload: 'M12 16V4m-5 5 5-5 5 5M5 20h14',
+      file: 'M6 3h8l4 4v14H6z M14 3v4h4',
+      check: 'm5 12 4 4L19 6',
+      box: 'm12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z M4 7.5l8 4.5 8-4.5M12 12v9'
+    };
+    const icon = (name, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${paths[name] || ''}"/></svg>`;
+
+    const GROUPS = [
+      { id: 'commerce', name: '交易核心', mode: 'sequential' },
+      { id: 'platform', name: '基础平台', mode: 'sequential' },
+      { id: 'data', name: '数据服务', mode: 'parallel' },
+      { id: 'backoffice', name: '运营后台', mode: 'parallel' }
+    ];
+    const LABELS = { good: '正常', bad: '未就绪', off: '已停止' };
+    const CHAR_STATE = { g: 'good', b: 'bad', o: 'off' };
+    const TIMES = ['14:00', '14:10', '14:20', '14:30', '14:40', '14:50', '15:00'];
+    const RAW_APPS = [
+      ['订单服务', 'orders-api', 0, 'gggggggggggggggggggggggggggggg'],
+      ['支付回调', 'pay-callback', 0, 'gggggggggggggggggggggggggggggg'],
+      ['购物车服务', 'cart-service', 0, 'oooooo' + 'gggggggggggggggggggggggg'],
+      ['计费任务', 'billing-worker', 0, 'oooooooooooooooooooooooooooooo'],
+      ['API 网关', 'gateway', 1, 'gggggggggggggggggggggggggggggg'],
+      ['认证中心', 'auth-center', 1, 'ggggggggggg' + 'b' + 'gggggggggggggggggg'],
+      ['配置中心', 'config-center', 1, 'gggggggggggggggggggggggggggggg'],
+      ['消息代理', 'mq-broker', 1, 'gggggggggggggggggggggggggggggg'],
+      ['数据同步', 'data-sync', 2, 'gggggggggggggggggggggggggg' + 'bbbb'],
+      ['报表任务', 'report-jobs', 2, 'gggggggggggggggggggggggggggggg'],
+      ['归档清理', 'archive-cleaner', 2, 'ggggggggggggggggg' + 'ooooooooooooo'],
+      ['数据导出', 'data-export', 2, 'gggggggggggggggggggggggggggggg'],
+      ['管理后台', 'admin-web', 3, 'gggggggggggggggggggggggggggggg'],
+      ['运营报表', 'ops-report', 3, 'oooo' + 'gggggggggggggggggggggggggg'],
+      ['消息通知', 'notifier', 3, 'gggggggggggggggggggggggggggggg'],
+      ['定时调度', 'scheduler', 3, 'oooooooooooooooooooooooooooooo']
+    ];
+    const APPS = RAW_APPS.map(([name, id, group, hist], i) => {
+      if (hist.length !== 30) throw new Error(`${id} history must have 30 slots`);
+      return { name, id, g: group, hist, i, state: CHAR_STATE[hist[hist.length - 1]] };
+    });
+    const APP_BY_ID = new Map(APPS.map(app => [app.id, app]));
+    const COUNTS = { good: 0, bad: 0, off: 0 };
+    function refreshCounts() {
+      COUNTS.good = 0;
+      COUNTS.bad = 0;
+      COUNTS.off = 0;
+      APPS.forEach(app => { COUNTS[app.state] += 1; });
+    }
+    refreshCounts();
+
+    const TASK_LABELS = { running: '执行中', success: '已完成', failed: '失败', done: '完成', waiting: '等待' };
+    const TASKS = [
+      {
+        id: 'job-1044', actionLabel: '重启', target: '数据同步', targetId: 'data-sync', kind: 'service',
+        status: 'running', start: '14:58:40', duration: '进行中', logAppId: 'data-sync',
+        steps: [
+          { name: '停止进程', status: 'done', time: '14:58:41' },
+          { name: '启动应用', status: 'done', time: '14:58:43' },
+          { name: '健康检查', status: 'running', time: '等待中', detail: '等待数据库连接恢复' }
+        ]
+      },
+      {
+        id: 'job-1043', actionLabel: '整组重启', target: '基础平台', targetId: 'platform', kind: 'group',
+        status: 'failed', start: '14:56:00', duration: '18 秒', logAppId: 'auth-center',
+        error: '认证中心健康检查超时，后续步骤未执行。',
+        steps: [
+          { name: '停止 认证中心', status: 'done', time: '14:56:03' },
+          { name: '停止 API 网关', status: 'done', time: '14:56:06' },
+          { name: '启动 API 网关', status: 'done', time: '14:56:10' },
+          { name: '启动 认证中心', status: 'failed', time: '14:56:18', detail: '健康检查 3 秒超时' }
+        ]
+      },
+      {
+        id: 'job-1042', actionLabel: '停止', target: '归档清理', targetId: 'archive-cleaner', kind: 'service',
+        status: 'success', start: '14:34:00', duration: '4 秒',
+        steps: [{ name: '停止进程', status: 'done', time: '14:34:04' }]
+      },
+      {
+        id: 'job-1041', actionLabel: '启动', target: '运营报表', targetId: 'ops-report', kind: 'service',
+        status: 'success', start: '14:08:00', duration: '6 秒',
+        steps: [
+          { name: '启动应用', status: 'done', time: '14:08:03' },
+          { name: '健康检查', status: 'done', time: '14:08:06' }
+        ]
+      },
+      {
+        id: 'job-1040', actionLabel: '启动', target: '购物车服务', targetId: 'cart-service', kind: 'service',
+        status: 'success', start: '14:12:00', duration: '6 秒',
+        steps: [
+          { name: '启动应用', status: 'done', time: '14:12:03' },
+          { name: '健康检查', status: 'done', time: '14:12:06' }
+        ]
+      },
+      {
+        id: 'job-1039', actionLabel: '上传 JAR', target: '数据同步', targetId: 'data-sync', kind: 'service',
+        status: 'success', start: '14:10:00', duration: '12 秒',
+        steps: [
+          { name: '校验文件', status: 'done', time: '14:10:03' },
+          { name: '备份旧 JAR', status: 'done', time: '14:10:07' },
+          { name: '写入目标路径', status: 'done', time: '14:10:12' }
+        ]
+      },
+      {
+        id: 'job-1038', actionLabel: '整组启动', target: '交易核心', targetId: 'commerce', kind: 'group',
+        status: 'success', start: '13:50:00', duration: '22 秒',
+        steps: [
+          { name: '启动 购物车服务', status: 'done', time: '13:50:05' },
+          { name: '启动 订单服务', status: 'done', time: '13:50:12' },
+          { name: '启动 支付回调', status: 'done', time: '13:50:18' },
+          { name: '启动 计费任务', status: 'done', time: '13:50:22' }
+        ]
+      }
+    ];
+
+    let MONITORS = [
+      { id: 'mon-1', name: '订单库 MySQL', address: '10.12.4.22:3306', interval: 60, state: 'ok', lastCheck: '15:00:02', latency: '3 ms' },
+      { id: 'mon-2', name: '会话缓存 Redis', address: '10.12.4.20:6379', interval: 30, state: 'ok', lastCheck: '15:00:04', latency: '1 ms' },
+      { id: 'mon-3', name: '消息集群 Kafka', address: '10.12.4.31:9092', interval: 60, state: 'fail', lastCheck: '14:59:58', latency: '连接超时' },
+      { id: 'mon-4', name: '检索服务 ES', address: '10.12.4.40:9200', interval: 60, state: 'paused', prevState: 'ok', lastCheck: '14:50:00', latency: '—' }
+    ];
+    let monitorSeq = 4;
+
+    const FILES = {
+      'config/application.yml': {
+        label: 'application.yml',
+        editable: true,
+        content: 'server:\n  port: 8082\n\nspring:\n  application:\n    name: data-sync\n\nsync:\n  batch-size: 500\n  interval: 60s\n'
+      },
+      'config/.env': {
+        label: '.env',
+        message: '.env 文件不在浏览器中展示内容，可在服务器上直接查看或备份。'
+      },
+      'lib/jar': {
+        label: '应用 JAR',
+        message: 'JAR 为二进制文件，版本信息和恢复操作在右侧 JAR 面板中查看。'
+      },
+      'logs/log': {
+        label: '应用日志',
+        editable: false,
+        content: '14:59:10 INFO  SyncScheduler  Starting incremental sync: orders\n14:59:13 WARN  HikariPool     Connection acquisition exceeded 2000 ms\n14:59:16 ERROR SyncWorker     Connection is not available, request timed out after 3000ms\n'
+      }
+    };
+    let selectedFile = 'config/application.yml';
+
+    function slotMinutes(i) { return 14 * 60 + i * 2; }
+    function pad(n) { return String(n).padStart(2, '0'); }
+    function timeText(minutes) { return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`; }
+    function slotTime(i) { return timeText(slotMinutes(i)); }
+    function slotRange(i) { return `${slotTime(i)}–${timeText(slotMinutes(i) + 2)}`; }
+    const ticks = `<div class="ticks">${TIMES.map(t => `<span>${t}</span>`).join('')}</div>`;
+    const stateHtml = state => `<span class="state ${state}"><i class="dot"></i>${LABELS[state]}</span>`;
+
+    function transitions(app) {
+      const changes = [];
+      let previous = null;
+      [...app.hist].forEach((char, i) => {
+        if (char === previous) return;
+        changes.push({ i, from: previous, to: char });
+        previous = char;
+      });
+      return changes;
+    }
+
+    function noteFor(app) {
+      const changes = transitions(app);
+      if (!changes.length) return null;
+      const first = changes[0];
+      const last = changes[changes.length - 1];
+      if (app.state === 'bad') {
+        return { text: `${slotTime(last.i)} 起未就绪`, tone: 'bad' };
+      }
+      if (app.state === 'off' && last.from && last.i > 0) {
+        return { text: `${slotTime(last.i)} 停止`, tone: 'off' };
+      }
+      if (first.i === 0 && first.to === 'o' && changes.length > 1) {
+        return { text: `${slotTime(changes[1].i)} 启动`, tone: 'off' };
+      }
+      const badChanges = changes.filter(change => change.to === 'b');
+      if (badChanges.length) {
+        return { text: `${slotTime(badChanges[0].i)} 曾中断 ${badChanges.length} 次`, tone: 'warn' };
+      }
+      return null;
+    }
+
+    function stripHtml(app) {
+      return [...app.hist].map((char, i) => {
+        const state = CHAR_STATE[char];
+        const cls = state === 'bad' ? 'fail' : state === 'off' ? 'zero' : '';
+        return `<i class="${cls}" title="${slotRange(i)} · ${LABELS[state]}"></i>`;
+      }).join('');
+    }
+
+    function cardHtml(app) {
+      const note = noteFor(app);
+      return `<a class="svc ${app.state === 'bad' ? 'alert' : ''}" href="#service/${app.id}"
+        aria-label="${app.name}，当前${LABELS[app.state]}${note ? '，' + note.text : ''}，查看服务详情">
+        <div class="space"><strong>${app.name}</strong>${stateHtml(app.state)}</div>
+        <code>${app.id}</code>
+        <div class="strip" aria-hidden="true">${stripHtml(app)}</div>
+        ${note ? `<div class="svc-note ${note.tone}">${note.text}</div>` : ''}
+      </a>`;
+    }
+
+    function latestEvents(app) {
+      const events = [];
+      transitions(app).forEach(change => {
+        const time = slotTime(change.i);
+        if (change.from === null) {
+          if (change.to === 'g') events.push({ time, text: '运行检查正常', state: 'good' });
+          else if (change.to === 'b') events.push({ time, text: '健康检查未通过', state: 'bad' });
+          else events.push({ time, text: '应用处于停止状态', state: 'off' });
+        } else if (change.to === 'b') {
+          events.push({ time, text: '健康检查超时，服务转为未就绪', state: 'bad' });
+        } else if (change.to === 'g') {
+          events.push({ time, text: change.from === 'b' ? '健康检查恢复通过' : '应用启动，开始检查', state: 'good' });
+        } else {
+          events.push({ time, text: '进程已退出', state: 'off' });
+        }
+      });
+      if (app.id === 'data-sync') events.push({ time: '14:59:58', text: '数据库连接等待超时', state: 'bad' });
+      events.push({
+        time: '15:00:00',
+        text: app.state === 'bad' ? '最近检查超时' : app.state === 'good' ? '最近检查通过' : '应用当前未运行',
+        state: app.state
+      });
+      events.sort((a, b) => b.time.localeCompare(a.time));
+      return events.slice(0, 4);
+    }
+
+    function seriesFor(app) {
+      const points = [];
+      for (let minute = 0; minute <= 60; minute += 1) {
+        const slot = Math.min(29, Math.floor(minute / 2));
+        const state = CHAR_STATE[app.hist[slot]];
+        if (state === 'off') { points.push(null); continue; }
+        if (state === 'bad') { points.push(3000); continue; }
+        const base = 55 + (app.i * 7) % 22;
+        const wave = Math.round(14 * Math.sin(minute * .9 + app.i)) + Math.round(9 * Math.sin(minute * .37 + app.i * 2));
+        points.push(Math.max(12, base + wave));
+      }
+      return points;
+    }
+
+    function chartHtml(app) {
+      if (app.state === 'off') {
+        return '<div class="plot-empty">应用已停止，最近 1 小时没有实时采样。</div>';
+      }
+      const points = seriesFor(app);
+      const segments = [];
+      let current = [];
+      points.forEach((value, minute) => {
+        if (value === null) {
+          if (current.length) { segments.push(current); current = []; }
+          return;
+        }
+        current.push({ minute, value: Math.min(value, 3000) });
+      });
+      if (current.length) segments.push(current);
+      const coords = segment => segment.map(point => `${(point.minute / 60 * 900).toFixed(1)},${(150 - point.value / 3000 * 135).toFixed(1)}`);
+      const lines = segments.map(segment => {
+        if (segment.length < 2) return '';
+        const pointsText = coords(segment);
+        const first = (segment[0].minute / 60 * 900).toFixed(1);
+        const last = (segment[segment.length - 1].minute / 60 * 900).toFixed(1);
+        return `<polygon class="plot-area" points="${first},150 ${pointsText.join(' ')} ${last},150"/>
+          <polyline class="plot-line" points="${pointsText.join(' ')}"/>`;
+      }).join('');
+      const badRuns = [];
+      let runStart = null;
+      [...app.hist].forEach((char, i) => {
+        if (char === 'b' && runStart === null) runStart = i;
+        if (char !== 'b' && runStart !== null) { badRuns.push([runStart, i]); runStart = null; }
+      });
+      if (runStart !== null) badRuns.push([runStart, 30]);
+      const regions = badRuns.map(([start, end]) => `<rect class="timeout-region" x="${start * 30}" y="5" width="${(end - start) * 30}" height="145"/>`).join('');
+      return `<div class="plot-wrap">
+        <div class="y-axis" aria-hidden="true"><span>3s</span><span>2s</span><span>1s</span><span>0</span></div>
+        <div class="plot-body">
+          <svg viewBox="0 0 900 165" preserveAspectRatio="none" role="img" aria-label="${app.name} 最近 1 小时健康检查响应时间">
+            <path class="plot-grid" d="M0 15H900 M0 60H900 M0 105H900 M0 150H900"/>
+            ${regions}${lines}
+          </svg>
+          ${ticks}
+        </div>
+      </div>`;
+    }
+
+    function headerHtml(page) {
+      const lastApp = APP_BY_ID.get(lastAppId) || APPS[8];
+      const activePage = page === 'launch' || page === 'files' ? 'service' : page;
+      const items = [
+        { page: 'map', iconName: 'grid', label: '应用全景', href: '#map' },
+        { page: 'service', iconName: 'pulse', label: '服务详情', href: `#service/${lastApp.id}` },
+        { page: 'logs', iconName: 'log', label: '日志排查', href: `#logs/${lastApp.id}` },
+        { page: 'activity', iconName: 'clock', label: '操作记录', href: '#activity' },
+        { page: 'monitor', iconName: 'host', label: '中间件监测', href: '#monitor' }
+      ];
+      return `<a class="brand" href="#map" aria-label="JAR Ops 应用全景">
+          <svg width="31" height="31" viewBox="0 0 32 32" aria-hidden="true"><path fill="white" d="M6 9h5v14H6zm8 4h5v10h-5z"/><path fill="#72dbad" d="M22 5h5v18h-5z"/></svg>JAR Ops
+        </a>
+        <nav aria-label="工作区">${items.map(item => `<a class="${activePage === item.page ? 'on' : ''}" ${activePage === item.page ? 'aria-current="page"' : ''} href="${item.href}">${icon(item.iconName)}${item.label}</a>`).join('')}</nav>
+        <div class="flex right">
+          <span class="host flex">${icon('host')}prod-01 <span class="muted">/ 演示</span></span>
+          <button class="icon-btn" id="refresh-view" type="button" aria-label="刷新当前视图" title="刷新当前视图">${icon('refresh')}</button>
+          <span class="avatar" title="管理员">管</span>
+        </div>`;
+    }
+
+    const TAGS_KEY = 'jarops-studio-tags-v1';
+    const LAST_APP_KEY = 'jarops-studio-last-app';
+    let lastAppId = (() => {
+      try {
+        const stored = sessionStorage.getItem(LAST_APP_KEY);
+        return stored && APP_BY_ID.has(stored) ? stored : 'data-sync';
+      } catch { return 'data-sync'; }
+    })();
+    let activeRoute = 'map';
+    let openTags = ['map'];
+    let ctxRoute = null;
+    let pendingConfirm = null;
+    let toastTimer;
+
+    const APP_ROUTE_PAGES = ['service', 'logs', 'launch', 'files'];
+
+    function canonicalRoute(route) {
+      if (route === 'map' || route === 'activity' || route === 'monitor') return route;
+      const [page, rawId] = String(route).split('/');
+      if (!APP_ROUTE_PAGES.includes(page)) return null;
+      let id = rawId || '';
+      try { id = decodeURIComponent(id); } catch {}
+      const app = APP_BY_ID.get(id) || (/^\d+$/.test(id) ? APPS[Number(id)] : null);
+      return app ? `${page}/${app.id}` : null;
+    }
+
+    function routeValid(route) {
+      return canonicalRoute(route) !== null;
+    }
+
+    function loadTags() {
+      try {
+        const stored = JSON.parse(sessionStorage.getItem(TAGS_KEY) || '[]');
+        if (!Array.isArray(stored)) return ['map'];
+        const valid = stored.map(route => typeof route === 'string' ? canonicalRoute(route) : null).filter(Boolean);
+        return normalizeTags(valid);
+      } catch { return ['map']; }
+    }
+
+    function normalizeTags(routes) {
+      const result = ['map'];
+      routes.forEach(route => {
+        const canonical = canonicalRoute(route);
+        if (canonical && canonical !== 'map' && !result.includes(canonical)) result.push(canonical);
+      });
+      return result;
+    }
+
+    function saveTags() {
+      try { sessionStorage.setItem(TAGS_KEY, JSON.stringify(openTags)); } catch {}
+    }
+
+    function currentRoute() {
+      const raw = location.hash.slice(1) || 'map';
+      const canonical = canonicalRoute(raw);
+      if (!canonical) return { page: 'map', route: 'map', app: null };
+      if (!canonical.includes('/')) return { page: canonical, route: canonical, app: null };
+      const [page, id] = canonical.split('/');
+      return { page, app: APP_BY_ID.get(id), route: canonical };
+    }
+
+    function tabMeta(route) {
+      if (route === 'map') return { title: '应用全景', iconName: 'grid', fixed: true };
+      if (route === 'activity') return { title: '操作记录', iconName: 'clock', fixed: false };
+      if (route === 'monitor') return { title: '中间件监测', iconName: 'host', fixed: false };
+      const [page, id] = route.split('/');
+      const app = APP_BY_ID.get(id);
+      const titles = {
+        service: app ? app.name : '服务详情',
+        logs: app ? `${app.name} · 日志` : '日志排查',
+        launch: app ? `${app.name} · 启动配置` : '启动配置',
+        files: app ? `${app.name} · 项目文件` : '项目文件'
+      };
+      const icons = { service: 'pulse', logs: 'log', launch: 'settings', files: 'folder' };
+      return {
+        title: titles[page] || page,
+        iconName: icons[page] || 'pulse',
+        fixed: false
+      };
+    }
+
+    function drawTags() {
+      const canCloseOthers = openTags.some(route => route !== 'map');
+      $('#tags').innerHTML = `<div class="taglist" role="tablist" aria-label="已打开的页签">${openTags.map(route => {
+        const meta = tabMeta(route);
+        const active = route === activeRoute;
+        return `<div class="tag-item ${active ? 'active' : ''}" data-route="${route}">
+          <button class="tag-btn" type="button" role="tab" aria-selected="${active}" aria-controls="main" tabindex="${active ? 0 : -1}" title="${meta.title}">
+            ${icon(meta.iconName, 14)}<span class="tag-title">${meta.title}</span>
+          </button>
+          ${meta.fixed ? '' : `<button class="tag-close" type="button" aria-label="关闭 ${meta.title}" title="关闭">×</button>`}
+        </div>`;
+      }).join('')}</div>
+      <div class="tag-actions">
+        <button type="button" data-tag-action="close-others" ${canCloseOthers ? '' : 'disabled'}>关闭其他</button>
+        <button type="button" data-tag-action="close-all" ${canCloseOthers ? '' : 'disabled'}>关闭全部</button>
+      </div>`;
+    }
+
+    function ensureActiveTagVisible() {
+      const list = $('.taglist');
+      const item = list && list.querySelector('.tag-item.active');
+      if (!list || !item) return;
+      const itemRect = item.getBoundingClientRect();
+      const listRect = list.getBoundingClientRect();
+      if (itemRect.left < listRect.left) list.scrollLeft -= listRect.left - itemRect.left + 8;
+      else if (itemRect.right > listRect.right) list.scrollLeft += itemRect.right - listRect.right + 8;
+    }
+
+    function activateRoute(route) {
+      if (route === activeRoute) return;
+      location.hash = '#' + route;
+    }
+
+    function closeTag(route) {
+      if (route === 'map') return;
+      const index = openTags.indexOf(route);
+      if (index < 0) return;
+      openTags.splice(index, 1);
+      saveTags();
+      if (route === activeRoute) {
+        const next = openTags[Math.min(index, openTags.length - 1)] || 'map';
+        location.hash = '#' + next;
+      } else {
+        drawTags();
+      }
+    }
+
+    function closeOtherTags(keepRoute = activeRoute) {
+      openTags = normalizeTags(['map', ...(keepRoute === 'map' ? [] : [keepRoute])]);
+      saveTags();
+      const target = keepRoute === 'map' ? 'map' : keepRoute;
+      if (activeRoute !== target) location.hash = '#' + target;
+      else drawTags();
+    }
+
+    function closeAllTags() {
+      openTags = ['map'];
+      saveTags();
+      if (activeRoute !== 'map') location.hash = '#map';
+      else drawTags();
+    }
+
+    function showToast(message) {
+      const toast = $('#toast');
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
+    }
+
+    function refreshCurrentView() {
+      const route = currentRoute();
+      if (route.app) lastAppId = route.app.id;
+      render(false);
+      showToast('已刷新当前视图（演示数据未变化）');
+    }
+
+    function openContextMenu(route, x, y) {
+      ctxRoute = route;
+      const menu = $('#ctx');
+      menu.querySelector('[data-ctx="refresh"]').disabled = route !== activeRoute;
+      menu.querySelector('[data-ctx="close"]').disabled = route === 'map';
+      menu.hidden = false;
+      const width = menu.offsetWidth;
+      const height = menu.offsetHeight;
+      menu.style.left = Math.max(8, Math.min(x, window.innerWidth - width - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(y, window.innerHeight - height - 8)) + 'px';
+      const first = menu.querySelector('button:not(:disabled)');
+      if (first) first.focus();
+    }
+
+    function closeContextMenu() {
+      const menu = $('#ctx');
+      if (!menu.hidden) menu.hidden = true;
+      ctxRoute = null;
+    }
+
+    function render(scroll = true) {
+      const { page, app, route } = currentRoute();
+      activeRoute = route;
+      if (route === 'map' && !openTags.includes('map')) openTags = normalizeTags(['map', ...openTags]);
+      if (!openTags.includes(route)) openTags.push(route);
+      openTags = normalizeTags(openTags);
+      saveTags();
+      if (app) {
+        lastAppId = app.id;
+        try { sessionStorage.setItem(LAST_APP_KEY, app.id); } catch {}
+      }
+      document.body.className = page === 'logs' ? 'dark' : '';
+      document.title = `${tabMeta(route).title} · JAR Ops`;
+      $('#header').innerHTML = headerHtml(page);
+      drawTags();
+      if (page === 'map') overview();
+      else if (page === 'service') detail(app);
+      else if (page === 'logs') logs(app);
+      else if (page === 'activity') activity();
+      else if (page === 'monitor') monitor();
+      else if (page === 'launch') launchPage(app);
+      else if (page === 'files') filesPage(app);
+      ensureActiveTagVisible();
+      if (scroll) window.scrollTo(0, 0);
+    }
+
+    function overview() {
+      const counts = COUNTS;
+      const filters = [
+        { value: '', label: '全部', count: APPS.length },
+        { value: 'bad', label: '未就绪', count: counts.bad },
+        { value: 'good', label: '正常', count: counts.good },
+        { value: 'off', label: '已停止', count: counts.off }
+      ];
+      $('#main').innerHTML = `
+        <div class="space page-title">
+          <div class="flex title-group">
+            <h1>应用全景</h1>
+            <span class="meta">${GROUPS.length} 个业务组 · ${APPS.length} 个应用</span>
+            <span class="muted">最近 1 小时 <code>14:00 – 15:00</code></span>
+          </div>
+          <div class="page-tools">
+            <button class="tool" type="button" data-map-action="inventory">${icon('swap')}导入 / 导出</button>
+            <button class="tool" type="button" data-map-action="new-group">${icon('plus')}新增业务组</button>
+            <button class="tool primary" type="button" data-map-action="new-app">${icon('plus')}新增应用</button>
+          </div>
+        </div>
+        <div class="legend">
+          <span class="muted small">当前状态</span>
+          ${filters.map(item => `<button class="state ${item.value || 'all'} ${item.value === '' ? 'active' : ''}" type="button" data-filter="${item.value}" aria-pressed="${item.value === ''}">
+            ${item.value ? '<i class="dot"></i>' : ''}${item.label} <b>${item.count}</b>
+          </button>`).join('')}
+          <div class="right search">${icon('search')}<input id="app-search" type="search" aria-label="搜索应用名称或 ID" placeholder="搜索应用名称或 ID"></div>
+        </div>
+        <div class="board"></div>
+        <div class="caption">
+          <span>每格 2 分钟</span>
+          <span><i style="background:#67b6a0"></i>正常</span>
+          <span><i style="background:#da6045"></i>未就绪</span>
+          <span><i style="background:#dce2e2"></i>已停止</span>
+          <span class="right">色条为最近 1 小时的检查记录，状态取最近一次结果</span>
+        </div>`;
+      const board = $('.board');
+      const search = $('#app-search');
+      const buttons = [...document.querySelectorAll('[data-filter]')];
+      let filter = '';
+      let query = '';
+      function groupMenu(groupIndex, hasApps) {
+        return `<details class="action-menu group-menu">
+          <summary>整组操作 ${icon('chevron', 12)}</summary>
+          <div class="menu">
+            <button type="button" data-group-action="start" data-group="${groupIndex}" ${hasApps ? '' : 'disabled'}>整组启动</button>
+            <button type="button" data-group-action="stop" data-group="${groupIndex}" ${hasApps ? '' : 'disabled'}>整组停止</button>
+            <button type="button" data-group-action="restart" data-group="${groupIndex}" ${hasApps ? '' : 'disabled'}>整组重启</button>
+            <button type="button" data-group-action="settings" data-group="${groupIndex}">组设置</button>
+          </div>
+        </details>`;
+      }
+      function draw() {
+        let groupsHtml = '';
+        const filtering = Boolean(filter || query);
+        GROUPS.forEach((group, groupIndex) => {
+          const allApps = APPS.filter(app => app.g === groupIndex);
+          const list = allApps
+            .filter(app => !filter || app.state === filter)
+            .filter(app => `${app.name} ${app.id}`.toLowerCase().includes(query));
+          if (filtering && !list.length) return;
+          const head = `<div class="group-head">
+            <span class="idx">${String(groupIndex + 1).padStart(2, '0')}</span>
+            <h2>${group.name}</h2>
+            <span class="group-mode-line">${group.mode === 'sequential' ? '顺序' : '并行'}启动 · ${allApps.length} 项</span>
+            ${groupMenu(groupIndex, allApps.length > 0)}
+          </div>`;
+          if (!list.length) {
+            groupsHtml += `<section class="group">${head}<div class="empty-group"><span>该业务组暂无应用</span><button class="tool" type="button" data-map-action="new-app" data-group="${groupIndex}">${icon('plus')}添加应用</button></div></section>`;
+            return;
+          }
+          groupsHtml += `<section class="group">
+            ${head}
+            <div class="tiles">${list.map(cardHtml).join('')}</div>
+          </section>`;
+        });
+        board.innerHTML = groupsHtml || `<div class="empty"><div>没有匹配的应用</div><button type="button" class="tool" id="clear-filter">清除筛选</button></div>`;
+        const clear = $('#clear-filter');
+        if (clear) clear.addEventListener('click', () => {
+          filter = '';
+          query = '';
+          search.value = '';
+          buttons.forEach(button => {
+            const active = button.dataset.filter === '';
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', active);
+          });
+          draw();
+          search.focus();
+        });
+      }
+      buttons.forEach(button => button.addEventListener('click', () => {
+        filter = button.dataset.filter;
+        buttons.forEach(item => {
+          const active = item === button;
+          item.classList.toggle('active', active);
+          item.setAttribute('aria-pressed', active);
+        });
+        draw();
+      }));
+      search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); draw(); });
+      draw();
+    }
+
+    function detail(app) {
+      const bad = app.state === 'bad';
+      const off = app.state === 'off';
+      const groupsForRail = GROUPS.map((group, groupIndex) => ({ ...group, groupIndex, apps: APPS.filter(item => item.g === groupIndex) })).filter(group => group.apps.length);
+      const trailingBad = bad ? app.hist.match(/b+$/)?.[0].length || 0 : 0;
+      const badStartSlot = bad ? app.hist.lastIndexOf('g') + 1 : 0;
+      const baseLatency = 38 + (app.i * 11) % 50;
+      const actions = off
+        ? `<button class="tool primary" type="button" data-action="start" data-app="${app.id}">${icon('play')}启动</button>`
+        : `<button class="tool ${bad ? 'primary' : ''}" type="button" data-action="restart" data-app="${app.id}">${icon('restart')}重启</button>
+           <button class="tool danger" type="button" data-action="stop" data-app="${app.id}">${icon('stop')}停止</button>`;
+      $('#main').innerHTML = `
+        <a class="back" href="#map">${icon('back')} 应用全景</a>
+        <div class="split">
+          <aside class="panel rail" aria-label="应用目录">
+            <h2>应用目录</h2>
+            ${groupsForRail.map(group => `<div class="rail-title"><span>${String(group.groupIndex + 1).padStart(2, '0')}</span>${group.name}</div>
+              ${group.apps.map(item => `<a class="${item.id === app.id ? 'selected' : ''}" href="#service/${item.id}" ${item.id === app.id ? 'aria-current="page"' : ''}>
+                <i class="dot ${item.state}"></i><div><strong>${item.name}</strong><code>${item.id}</code></div>
+              </a>`).join('')}`).join('')}
+          </aside>
+          <section class="detail">
+            <div class="space">
+              <div>
+                <div class="flex"><h1>${app.name}</h1>${stateHtml(app.state)}</div>
+                <div class="hint">${GROUPS[app.g].name}　/　<code>${app.id}</code></div>
+              </div>
+              <div class="detail-actions">
+                ${actions}
+                <a class="tool" href="#launch/${app.id}">${icon('settings')}启动配置</a>
+                <a class="tool" href="#files/${app.id}">${icon('folder')}项目文件</a>
+                <a class="tool" href="#logs/${app.id}">${icon('log')}日志</a>
+              </div>
+            </div>
+            ${bad ? `<div class="notice">
+              <b class="bad">进程仍在运行，但健康检查已连续 ${trailingBad * 2} 分钟未通过。</b>
+              <p>${slotTime(badStartSlot)} 起健康检查超时。${app.id === 'data-sync' ? '同期日志出现数据库连接等待超时。' : ''}</p>
+              <a class="notice-link" href="#logs/${app.id}">查看同期日志 ${icon('arrow', 13)}</a>
+            </div>` : ''}
+            <div class="panel">
+              <div class="stats">
+                <div><span>进程 PID</span><b>${off ? '—' : 18420 + app.i * 19}</b></div>
+                <div><span>检查路径</span><b>/health</b></div>
+                <div><span>最近响应</span><b>${off ? '—' : bad ? '超时' : `${baseLatency} ms`}</b></div>
+                <div><span>最近检查</span><b>${off ? '—' : '15:00:00'}</b></div>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="space panelhead"><h2>健康检查响应时间</h2><small>${off ? '已停止采样' : '最近 1 小时 · 超时阈值 3 s'}</small></div>
+              <div class="plot">${chartHtml(app)}</div>
+            </div>
+            <div class="panel">
+              <div class="space panelhead"><h2>最近事件</h2><small>12 月 14 日</small></div>
+              ${latestEvents(app).map(event => `<div class="row"><time>${event.time}</time><span class="event-text">${event.text}</span><span class="right ${event.state}">${LABELS[event.state]}</span></div>`).join('')}
+            </div>
+          </section>
+        </div>`;
+    }
+
+    let selectedTaskId = 'job-1044';
+    let taskTargetFilter = '';
+    let taskResultFilter = '';
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+    }
+
+    function openFormDialog(title, bodyHtml, onSubmit, submitLabel = '保存', options = {}) {
+      const dialog = $('#form-dialog');
+      dialog.classList.toggle('wide', options.wide !== false);
+      $('#form-dialog-body').innerHTML = `<div class="dialog-head">
+          <h2 class="dialog-title" id="form-dialog-title">${title}</h2>
+          <button class="icon-btn" type="button" id="form-dialog-close" aria-label="关闭">×</button>
+        </div>
+        <form id="form-dialog-form">
+          ${bodyHtml}
+          <div class="dialog-actions">
+            <button class="tool" type="button" id="form-dialog-cancel">取消</button>
+            <button class="tool primary" type="submit">${submitLabel}</button>
+          </div>
+        </form>`;
+      const form = $('#form-dialog-form');
+      const close = () => dialog.close();
+      $('#form-dialog-close').addEventListener('click', close);
+      $('#form-dialog-cancel').addEventListener('click', close);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const result = onSubmit ? onSubmit(new FormData(form), form) : undefined;
+        if (result !== false) close();
+      });
+      if (options.onReady) options.onReady(form, close);
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      return { dialog, form };
+    }
+
+    function openConfirmDialog({ title, copy, confirmLabel, onConfirm }) {
+      pendingConfirm = onConfirm || null;
+      $('#dialog-title').textContent = title;
+      $('#dialog-copy').textContent = copy;
+      $('#dialog-confirm').textContent = confirmLabel || '确认';
+      const dialog = $('#action-dialog');
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+    }
+
+    function openNewAppDialog(presetGroup = '') {
+      const options = GROUPS.map((group, index) => `<option value="${index}" ${String(presetGroup) === String(index) ? 'selected' : ''}>${group.name}</option>`).join('');
+      openFormDialog('新增应用', `
+        <p class="dialog-copy">登记后会进入应用全景并接受状态检查。这里只写入演示数据，不会变更服务器。</p>
+        <div class="field-row">
+          <div class="field"><label for="new-app-name">显示名称</label><input id="new-app-name" name="name" autocomplete="off" placeholder="例如：库存服务" required></div>
+          <div class="field"><label for="new-app-id">应用 ID</label><input id="new-app-id" name="id" autocomplete="off" placeholder="例如：inventory-api" required></div>
+        </div>
+        <div class="field"><label for="new-app-group">所属业务组</label><select id="new-app-group" name="group" required>${options}</select></div>
+        <div class="field"><label for="new-app-dir">应用目录</label><input id="new-app-dir" name="dir" autocomplete="off" placeholder="/srv/orders/inventory" required><small>需要放置 config/ 配置文件；JAR 可位于应用目录或其 lib/ 目录。</small></div>
+        <div class="field"><label for="new-app-log">日志文件路径（可选）</label><input id="new-app-log" name="log" autocomplete="off" placeholder="留空时使用脚本默认日志"></div>`,
+        formData => {
+          const name = String(formData.get('name') || '').trim();
+          const id = String(formData.get('id') || '').trim();
+          const dir = String(formData.get('dir') || '').trim();
+          if (!name || !id || !dir) return false;
+          if (APP_BY_ID.has(id)) {
+            showToast('应用 ID 已存在，请更换');
+            return false;
+          }
+          const groupIndex = Number(formData.get('group'));
+          const app = { name, id, g: groupIndex, hist: 'g'.repeat(30), i: APPS.length, state: 'good', appDir: dir };
+          APPS.push(app);
+          APP_BY_ID.set(id, app);
+          refreshCounts();
+          render(false);
+          showToast(`已登记应用 ${name}（演示）`);
+          return true;
+        }, '添加');
+    }
+
+    function openNewGroupDialog() {
+      openFormDialog('新增业务组', `
+        <p class="dialog-copy">业务组用于组织应用，并决定整组操作时的启动方式。</p>
+        <div class="field"><label for="new-group-name">显示名称</label><input id="new-group-name" name="name" autocomplete="off" placeholder="例如：库存系统" required></div>
+        <div class="field"><label for="new-group-id">业务组 ID</label><input id="new-group-id" name="id" autocomplete="off" placeholder="例如：inventory" required></div>
+        <div class="field"><label for="new-group-mode">启动方式</label><select id="new-group-mode" name="mode"><option value="sequential">顺序启动</option><option value="parallel">并行启动</option></select><small>顺序启动会等待前一个应用启动成功；并行启动会同时提交组内应用。</small></div>`,
+        formData => {
+          const name = String(formData.get('name') || '').trim();
+          const id = String(formData.get('id') || '').trim();
+          if (!name || !id) return false;
+          if (GROUPS.some(group => group.id === id)) {
+            showToast('业务组 ID 已存在，请更换');
+            return false;
+          }
+          GROUPS.push({ id, name, mode: formData.get('mode') === 'parallel' ? 'parallel' : 'sequential' });
+          render(false);
+          showToast(`已创建业务组 ${name}（演示）`);
+          return true;
+        }, '创建');
+    }
+
+    function applyGroupOrder(groupIndex, orderIds) {
+      const orderedApps = orderIds.map(id => APP_BY_ID.get(id)).filter(Boolean);
+      if (orderedApps.length !== orderIds.length) return;
+      let cursor = 0;
+      const rebuilt = APPS.map(app => app.g === groupIndex ? orderedApps[cursor++] : app);
+      APPS.length = 0;
+      APPS.push(...rebuilt);
+    }
+
+    function openGroupSettings(groupIndex) {
+      const group = GROUPS[groupIndex];
+      if (!group) return;
+      const order = APPS.filter(app => app.g === groupIndex).map(app => app.id);
+      openFormDialog(`组设置`, `
+        <p class="dialog-copy">${group.name} · <code>${group.id}</code></p>
+        <div class="field"><label for="group-start-mode">启动方式</label>
+          <select id="group-start-mode" name="startMode">
+            <option value="sequential" ${group.mode === 'sequential' ? 'selected' : ''}>顺序启动</option>
+            <option value="parallel" ${group.mode === 'parallel' ? 'selected' : ''}>并行启动</option>
+          </select>
+          <small>顺序启动按列表顺序执行，整组停止按倒序执行。</small>
+        </div>
+        <div class="field"><label>组内顺序</label>
+          ${order.length ? '<div class="order-list" id="group-order"></div>' : '<p class="field-hint">组内暂无应用。</p>'}
+        </div>`,
+        formData => {
+          GROUPS[groupIndex].mode = formData.get('startMode') === 'parallel' ? 'parallel' : 'sequential';
+          if (order.length) applyGroupOrder(groupIndex, order);
+          render(false);
+          showToast('组设置已保存（演示）');
+          return true;
+        }, '保存设置', {
+          onReady() {
+            const list = $('#group-order');
+            if (!list) return;
+            function drawOrder() {
+              list.innerHTML = order.map((id, index) => {
+                const app = APP_BY_ID.get(id);
+                return `<div class="order-row">
+                  <span class="idx">${index + 1}</span>
+                  <div class="order-text"><strong>${app.name}</strong><code>${app.id}</code></div>
+                  <button class="tool" type="button" data-order-up="${index}" ${index === 0 ? 'disabled' : ''}>上移</button>
+                  <button class="tool" type="button" data-order-down="${index}" ${index === order.length - 1 ? 'disabled' : ''}>下移</button>
+                </div>`;
+              }).join('');
+              list.querySelectorAll('[data-order-up]').forEach(button => button.addEventListener('click', () => {
+                const index = Number(button.dataset.orderUp);
+                if (index <= 0) return;
+                [order[index - 1], order[index]] = [order[index], order[index - 1]];
+                drawOrder();
+              }));
+              list.querySelectorAll('[data-order-down]').forEach(button => button.addEventListener('click', () => {
+                const index = Number(button.dataset.orderDown);
+                if (index >= order.length - 1) return;
+                [order[index + 1], order[index]] = [order[index], order[index + 1]];
+                drawOrder();
+              }));
+            }
+            drawOrder();
+          }
+        });
+    }
+
+    function openInventoryDialog() {
+      const preview = JSON.stringify({
+        format: 'jar-ops-inventory',
+        version: 1,
+        groups: GROUPS.map((group, groupIndex) => ({
+          id: group.id,
+          name: group.name,
+          startMode: group.mode,
+          services: APPS.filter(app => app.g === groupIndex).map(app => ({ id: app.id, name: app.name, appDir: app.appDir || `/srv/${app.id}` }))
+        }))
+      }, null, 2);
+      openFormDialog('导入 / 导出应用登记', `
+        <p class="dialog-copy">导出全部业务组和应用登记，或选择 JSON 文件预览后导入。演示原型不会读写本地文件。</p>
+        <div class="field"><label for="inventory-preview">JSON 预览（全部业务组）</label><textarea id="inventory-preview" rows="10" readonly>${escapeHtml(preview)}</textarea></div>`,
+        () => { showToast('已下载应用登记 JSON（演示）'); },
+        '下载 JSON', {
+          onReady(form) {
+            const actions = form.querySelector('.dialog-actions');
+            const importButton = document.createElement('button');
+            importButton.type = 'button';
+            importButton.className = 'tool';
+            importButton.textContent = '选择 JSON 文件…';
+            importButton.addEventListener('click', () => showToast('已打开导入文件选择（演示）'));
+            actions.prepend(importButton);
+          }
+        });
+    }
+
+    function openUploadJarDialog(app) {
+      if (!app) return;
+      openFormDialog('上传 JAR', `
+        <p class="dialog-copy">为 ${app.name} 上传新的启动 JAR。演示原型不会写入服务器。</p>
+        <div class="field"><label for="jar-file">选择文件</label><input id="jar-file" name="jar" type="file" accept=".jar" required><small>默认上限 200 MiB。上传后会展示目标路径、大小和 SHA-256。</small></div>`,
+        formData => {
+          const file = formData.get('jar');
+          if (!file || !file.name) return false;
+          showToast(`已上传 ${file.name}（演示）`);
+          return true;
+        }, '上传', { wide: false });
+    }
+
+    function taskTone(status) {
+      return status === 'success' || status === 'done' ? 'good' : status === 'failed' ? 'bad' : status === 'running' ? 'warn' : 'off';
+    }
+
+    function taskStatusHtml(status) {
+      return `<span class="state ${taskTone(status)}"><i class="dot"></i>${TASK_LABELS[status] || status}</span>`;
+    }
+
+    function taskDetailHtml(task) {
+      const target = task.kind === 'service' && APP_BY_ID.has(task.targetId)
+        ? `<a href="#service/${task.targetId}">${task.target}</a>`
+        : task.target;
+      return `<div class="space panelhead"><h2>任务详情</h2>${taskStatusHtml(task.status)}</div>
+        <div class="task-summary">
+          <div><span>对象</span><b>${target}</b><code>${task.id}</code></div>
+          <div><span>操作</span><b>${task.actionLabel}</b></div>
+          <div><span>开始时间</span><b>12 月 14 日 ${task.start}</b></div>
+          <div><span>耗时</span><b>${task.duration}</b></div>
+        </div>
+        <div class="task-steps">
+          <h3>执行步骤</h3>
+          ${task.steps.map(step => `<div class="task-step">
+            <i class="dot ${taskTone(step.status)}"></i>
+            <div class="task-step-main"><strong>${step.name}</strong>${step.detail ? `<div class="muted">${step.detail}</div>` : ''}<time>${step.time}</time></div>
+            <span class="task-step-state">${TASK_LABELS[step.status] || step.status}</span>
+          </div>`).join('')}
+        </div>
+        ${task.error ? `<div class="task-error"><div>${task.error}</div>${task.logAppId ? `<a href="#logs/${task.logAppId}">查看该应用日志 ${icon('arrow', 13)}</a>` : ''}</div>` : ''}`;
+    }
+
+    function activity() {
+      const targets = [...new Set(TASKS.map(task => task.target))];
+      const visible = TASKS.filter(task => (!taskTargetFilter || task.target === taskTargetFilter)
+        && (!taskResultFilter || task.status === taskResultFilter));
+      if (!visible.some(task => task.id === selectedTaskId)) selectedTaskId = visible[0] ? visible[0].id : '';
+      const selected = visible.find(task => task.id === selectedTaskId) || visible[0] || null;
+      $('#main').innerHTML = `
+        <div class="space page-title">
+          <div class="flex title-group"><h1>操作记录</h1><span class="meta">保留最近 50 条已结束的任务</span></div>
+          <span class="muted">12 月 14 日</span>
+        </div>
+        <div class="activity-toolbar">
+          <select id="task-target" aria-label="按对象筛选">
+            <option value="">全部对象</option>
+            ${targets.map(target => `<option value="${target}" ${target === taskTargetFilter ? 'selected' : ''}>${target}</option>`).join('')}
+          </select>
+          <select id="task-result" aria-label="按结果筛选">
+            <option value="">全部结果</option>
+            <option value="running" ${taskResultFilter === 'running' ? 'selected' : ''}>执行中</option>
+            <option value="success" ${taskResultFilter === 'success' ? 'selected' : ''}>已完成</option>
+            <option value="failed" ${taskResultFilter === 'failed' ? 'selected' : ''}>失败</option>
+          </select>
+          <span class="right muted small">点击任务查看执行步骤</span>
+        </div>
+        <div class="activity-layout">
+          <section class="panel task-panel" aria-label="任务列表">
+            <div class="task-head"><span>开始时间</span><span>操作</span><span>对象</span><span>结果</span><span>耗时</span></div>
+            ${visible.length ? visible.map(task => `<button class="task-row ${task.id === selectedTaskId ? 'selected' : ''}" type="button" data-task-id="${task.id}">
+              <time>${task.start}</time><span>${task.actionLabel}</span>
+              <span class="task-target"><strong>${task.target}</strong><code>${task.id}</code></span>
+              ${taskStatusHtml(task.status)}
+              <span class="task-duration">${task.duration}</span>
+            </button>`).join('') : '<div class="empty">没有符合条件的任务</div>'}
+          </section>
+          <aside class="panel task-detail" aria-label="任务详情">
+            ${selected ? taskDetailHtml(selected) : '<div class="empty">选择一条任务查看详情</div>'}
+          </aside>
+        </div>`;
+      const targetSelect = $('#task-target');
+      const resultSelect = $('#task-result');
+      targetSelect.addEventListener('change', () => { taskTargetFilter = targetSelect.value; activity(); });
+      resultSelect.addEventListener('change', () => { taskResultFilter = resultSelect.value; activity(); });
+      document.querySelectorAll('[data-task-id]').forEach(row => row.addEventListener('click', () => {
+        selectedTaskId = row.dataset.taskId;
+        activity();
+      }));
+    }
+
+    function monitorStateInfo(monitor) {
+      if (monitor.state === 'paused') return { label: '已暂停', tone: 'off' };
+      return monitor.state === 'ok' ? { label: '可连接', tone: 'good' } : { label: '不可连接', tone: 'bad' };
+    }
+
+    function monitor() {
+      const okCount = MONITORS.filter(item => item.state === 'ok').length;
+      const failCount = MONITORS.filter(item => item.state === 'fail').length;
+      $('#main').innerHTML = `
+        <div class="space page-title">
+          <div class="flex title-group"><h1>中间件监测</h1><span class="meta">${MONITORS.length} 个监测项 · ${okCount} 个可连接${failCount ? ` · ${failCount} 个不可连接` : ''}</span></div>
+          <div class="page-tools"><button class="tool primary" type="button" id="add-monitor">${icon('plus')}新增监测</button></div>
+        </div>
+        <div class="panel" style="margin-top:18px">
+          <div class="monitor-head"><span>监测项</span><span>状态</span><span>最近探测</span><span>探测间隔</span><span></span></div>
+          ${MONITORS.length ? MONITORS.map(item => {
+            const info = monitorStateInfo(item);
+            return `<div class="monitor-row">
+              <div class="monitor-name"><strong>${item.name}</strong><code>${item.address}</code></div>
+              <div><span class="state ${info.tone}"><i class="dot"></i>${info.label}</span></div>
+              <div class="monitor-check">${item.state === 'paused' ? '—' : item.lastCheck}<small>${item.state === 'paused' ? '已暂停探测' : item.latency}</small></div>
+              <span class="small">${item.interval} 秒</span>
+              <div class="monitor-actions">
+                <button class="tool" type="button" data-monitor-toggle="${item.id}">${item.state === 'paused' ? '启用' : '暂停'}</button>
+                <button class="tool" type="button" data-monitor-delete="${item.id}">删除</button>
+              </div>
+            </div>`;
+          }).join('') : '<div class="empty">还没有监测项，添加一个 TCP 地址开始探测。</div>'}
+        </div>
+        <p class="muted small" style="margin-top:14px">TCP 探测从面板所在主机发起，只判断连接是否成功；每项从上一次探测结束后开始计时。</p>`;
+    }
+
+    function openMonitorDialog() {
+      openFormDialog('新增监测', `
+        <p class="dialog-copy">填写中间件地址，面板会按间隔进行 TCP 连接探测。</p>
+        <div class="field"><label for="monitor-name">名称</label><input id="monitor-name" name="name" autocomplete="off" placeholder="例如：订单库 MySQL" required></div>
+        <div class="field"><label for="monitor-address">TCP 地址</label><input id="monitor-address" name="address" autocomplete="off" placeholder="redis.internal:6379" required><small>支持 host:port、IP:port 和 [IPv6]:port。</small></div>
+        <div class="field"><label for="monitor-interval">探测间隔</label>
+          <select id="monitor-interval" name="interval">
+            <option value="15">15 秒</option>
+            <option value="30">30 秒</option>
+            <option value="60" selected>60 秒</option>
+            <option value="300">5 分钟</option>
+          </select>
+        </div>`,
+        formData => {
+          const name = String(formData.get('name') || '').trim();
+          const address = String(formData.get('address') || '').trim();
+          const interval = Number(formData.get('interval')) || 60;
+          if (!name || !address) return false;
+          monitorSeq += 1;
+          MONITORS.push({ id: `mon-${monitorSeq}`, name, address, interval, state: 'ok', lastCheck: '15:00:00', latency: '—' });
+          render(false);
+          showToast(`已新增监测 ${name}（演示）`);
+          return true;
+        }, '添加');
+    }
+
+    function toggleMonitor(id) {
+      const item = MONITORS.find(monitorItem => monitorItem.id === id);
+      if (!item) return;
+      if (item.state === 'paused') {
+        item.state = item.prevState || 'ok';
+        item.lastCheck = '15:00:00';
+        item.latency = item.state === 'ok' ? '2 ms' : '连接超时';
+      } else {
+        item.prevState = item.state;
+        item.state = 'paused';
+      }
+      render(false);
+      showToast(item.state === 'paused' ? '已暂停探测（演示）' : '已恢复探测（演示）');
+    }
+
+    function askDeleteMonitor(id) {
+      const item = MONITORS.find(monitorItem => monitorItem.id === id);
+      if (!item) return;
+      openConfirmDialog({
+        title: `删除 ${item.name} 的监测？`,
+        copy: '删除后将停止定时探测。演示原型会从当前页面移除该监测项。',
+        confirmLabel: '确认删除',
+        onConfirm: () => {
+          MONITORS = MONITORS.filter(monitorItem => monitorItem.id !== id);
+          render(false);
+          showToast('已删除监测项（演示）');
+        }
+      });
+    }
+
+    function launchArgRow(value = '') {
+      return `<div class="arg-row">
+        <input value="${escapeHtml(value)}" aria-label="启动参数" placeholder="输入启动参数">
+        <button class="tool danger" type="button" data-arg-remove>移除</button>
+      </div>`;
+    }
+
+    function launchPage(app) {
+      const jvmArgs = ['-Xms512m', '-Xmx1024m', '-Dspring.profiles.active=prod', `-Dspring.config.additional-location=/srv/${app.id}/config/`];
+      const appArgs = ['--server.port=8082', '--sync.batch-size=500', '--sync.interval=60s'];
+      $('#main').innerHTML = `
+        <a class="back" href="#service/${app.id}">${icon('back')} ${app.name} / 服务详情</a>
+        <div class="settings-top">
+          <div><h1>启动配置</h1><div class="hint">${GROUPS[app.g].name}　/　<code>${app.id}</code></div></div>
+          <div class="detail-actions">
+            <button class="tool" type="button" data-follow-server="${app.id}">跟随服务器配置</button>
+            <button class="tool primary" type="button" data-save-launch="${app.id}">审阅并保存</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="stats" style="grid-template-columns:repeat(3,1fr)">
+            <div><span>参数来源</span><b>面板接管</b></div>
+            <div><span>上次保存</span><b>12 月 14 日 14:20</b></div>
+            <div><span>下次生效</span><b>下次启动或重启</b></div>
+          </div>
+        </div>
+        <div class="panel" style="margin-top:20px">
+          <div class="space panelhead"><h2>JVM 参数</h2><small>替换项目脚本默认的 JVM 参数</small></div>
+          <div class="arg-list" id="jvm-arg-list">${jvmArgs.map(value => launchArgRow(value)).join('')}</div>
+          <div class="arg-foot"><button class="tool" type="button" data-arg-add="jvm">${icon('plus')}添加 JVM 参数</button></div>
+        </div>
+        <div class="panel" style="margin-top:20px">
+          <div class="space panelhead"><h2>应用参数</h2><small>传递给应用主类的参数</small></div>
+          <div class="arg-list" id="app-arg-list">${appArgs.map(value => launchArgRow(value)).join('')}</div>
+          <div class="arg-foot"><button class="tool" type="button" data-arg-add="app">${icon('plus')}添加应用参数</button></div>
+        </div>
+        <div class="settings-actions">
+          <a class="tool" href="#service/${app.id}">取消</a>
+          <button class="tool primary" type="button" data-save-launch="${app.id}">审阅并保存</button>
+        </div>`;
+    }
+
+    function filesPage(app) {
+      const file = FILES[selectedFile] || FILES['config/application.yml'];
+      const filePath = selectedFile === 'lib/jar' ? `lib/${app.id}.jar`
+        : selectedFile === 'logs/log' ? `logs/${app.id}.log` : selectedFile;
+      const jarStatus = app.state === 'off'
+        ? { text: '应用已停止，启动版本待确认', tone: 'warn' }
+        : app.id === 'data-sync'
+          ? { text: '磁盘版本待重启生效', tone: 'warn' }
+          : { text: '磁盘版本与运行版本一致', tone: 'good' };
+      const tree = [
+        { title: 'config', items: [['config/application.yml', 'application.yml', 'file'], ['config/.env', '.env', 'file']] },
+        { title: 'lib', items: [['lib/jar', `${app.id}.jar`, 'box']] },
+        { title: 'logs', items: [['logs/log', `${app.id}.log`, 'file']] }
+      ];
+      $('#main').innerHTML = `
+        <a class="back" href="#service/${app.id}">${icon('back')} ${app.name} / 服务详情</a>
+        <div class="space page-title">
+          <div class="flex title-group"><h1>项目文件</h1><span class="meta">${app.name} · ${GROUPS[app.g].name}</span><code class="muted">${app.id}</code></div>
+          <div class="page-tools">
+            <button class="tool" type="button" data-map-action="upload-jar" data-app="${app.id}">${icon('upload')}上传 JAR</button>
+            <button class="tool" type="button" data-files-refresh="${app.id}">${icon('refresh')}刷新</button>
+          </div>
+        </div>
+        <div class="files-layout">
+          <aside class="panel file-tree" aria-label="文件目录">
+            ${tree.map(group => `<div class="file-group-label">${group.title}/</div>
+              ${group.items.map(([id, label, iconName]) => `<button class="file-item ${selectedFile === id ? 'selected' : ''}" type="button" data-file-id="${id}">${icon(iconName)}<span>${label}</span></button>`).join('')}`).join('')}
+          </aside>
+          <section class="panel file-editor" aria-label="文件内容">
+            <div class="file-editor-head"><code>${filePath}</code><span class="muted small">${file.editable ? 'config 文件可编辑' : '只读展示'}</span></div>
+            ${file.content !== undefined ? `<pre class="file-code"><code>${escapeHtml(file.content)}</code></pre>` : `<div class="file-message">${file.message}</div>`}
+            <div class="file-footer">
+              <span>${file.editable ? '保存前会展示差异并检查文件是否被外部修改。' : '该文件为只读展示。'}</span>
+              <button class="tool" type="button" data-save-file="${app.id}" ${file.editable ? '' : 'disabled'}>审阅并保存</button>
+            </div>
+          </section>
+          <aside class="panel jar-panel" aria-label="JAR 版本">
+            <div class="panelhead"><h2>JAR 版本</h2></div>
+            <div class="jar-block"><span>当前磁盘版本</span><b>${app.id}.jar</b><code class="jar-hash">a19f3c…9e6c02 · 48.2 MiB</code><div class="jar-version-tag ${jarStatus.tone}"><i class="dot"></i>${jarStatus.text}</div></div>
+            <div class="jar-block"><span>上次确认启动</span><code class="jar-hash">7d2a84…91e4</code><small class="muted">12 月 14 日 14:20</small></div>
+            <div class="jar-block"><span>备份</span><b>上一版 JAR 可用</b><small class="muted">/data/jar-backups/${app.id}</small></div>
+            <p class="files-jar-note">上传或恢复前请确认目标路径和 SHA-256。当前演示数据未执行真实文件操作。</p>
+            <div class="jar-actions">
+              <button class="tool" type="button" data-map-action="upload-jar" data-app="${app.id}">${icon('upload')}上传 JAR</button>
+              <button class="tool" type="button" data-action="restore" data-app="${app.id}">${icon('restart')}恢复上一版</button>
+            </div>
+          </aside>
+        </div>`;
+    }
+
+    function logEvents(app) {
+      if (app.id === 'data-sync') {
+        return [
+          ['14:59:10', 'INFO', 'SyncScheduler', 'Starting incremental sync: orders'],
+          ['14:59:12', 'INFO', 'OrderReader', 'Fetched 480 records from source'],
+          ['14:59:13', 'WARN', 'HikariPool', 'Connection acquisition exceeded 2000 ms'],
+          ['14:59:16', 'ERROR', 'SyncWorker', 'Connection is not available, request timed out after 3000ms'],
+          ['14:59:17', 'WARN', 'RetryTemplate', 'Retry scheduled in 10s'],
+          ['14:59:30', 'ERROR', 'HealthIndicator', 'Database health check failed'],
+          ['14:59:40', 'INFO', 'SyncScheduler', 'Resuming sync from checkpoint 84219'],
+          ['14:59:55', 'WARN', 'HikariPool', 'Pool stats: total=10, active=10, idle=0'],
+          ['14:59:58', 'ERROR', 'SyncWorker', 'Connection is not available, request timed out after 3000ms'],
+          ['14:59:59', 'WARN', 'RetryTemplate', 'Retry scheduled in 10s']
+        ];
+      }
+      if (app.id === 'auth-center') {
+        return [
+          ['14:20:40', 'INFO', 'AuthServer', 'Refreshing signing keys'],
+          ['14:22:01', 'ERROR', 'HealthIndicator', 'Health check timed out after 3000ms'],
+          ['14:22:10', 'WARN', 'HealthIndicator', 'Retrying health check in 5s'],
+          ['14:24:02', 'INFO', 'HealthIndicator', 'Health check passed'],
+          ['14:59:58', 'INFO', 'HealthIndicator', 'Health check passed']
+        ];
+      }
+      if (app.state === 'off') {
+        return [
+          ['14:34:00', 'INFO', 'Lifecycle', 'Shutdown complete'],
+          ['14:34:01', 'INFO', 'Lifecycle', 'Application stopped by user']
+        ];
+      }
+      return [
+        ['14:00:00', 'INFO', 'Lifecycle', 'Application ready'],
+        ['14:30:00', 'INFO', 'Scheduler', 'Scheduled task completed'],
+        ['14:59:58', 'INFO', 'HealthIndicator', 'Health check passed']
+      ];
+    }
+
+    function logs(app) {
+      const events = logEvents(app).map(([time, level, logger, message]) => ({ time, level, logger, message }));
+      const badSlots = app.hist.includes('b');
+      const timeline = Array.from({ length: 60 }, (_, minute) => {
+        const state = CHAR_STATE[app.hist[Math.min(29, Math.floor(minute / 2))]];
+        if (state === 'off') return '<i class="zero" style="height:2px"></i>';
+        const height = state === 'bad' ? 34 + (minute * 13) % 44 : 10 + (minute * 17 + app.i * 5) % 28;
+        return `<i class="${state === 'bad' ? 'hot' : ''}" style="height:${height}px"></i>`;
+      }).join('');
+      $('#main').innerHTML = `
+        <a class="back" href="#service/${app.id}">${icon('back')} ${app.name} / 服务详情</a>
+        <div class="space"><div class="flex"><h1>日志排查</h1><code class="muted">${app.id}.log</code></div><small>12 月 14 日　14:00 – 15:00</small></div>
+        <div class="logbar flex">
+          <select id="log-app" aria-label="选择应用">${APPS.map(item => `<option value="${item.id}" ${item.id === app.id ? 'selected' : ''}>${item.name}</option>`).join('')}</select>
+          <select id="log-level" aria-label="日志级别"><option value="">全部级别</option><option>ERROR</option><option>WARN</option><option>INFO</option></select>
+          <div class="search">${icon('search')}<input id="log-query" type="search" aria-label="过滤日志内容" placeholder="过滤日志内容"></div>
+          <span class="right muted">最近片段 · <b id="count"></b> 条</span>
+        </div>
+        <div class="panel" style="padding:16px 0">
+          <div class="space" style="padding:0 20px"><h2>日志量 <small>/ 分钟</small></h2><span class="small muted">${badSlots ? '橙色标记含错误的时段' : '无错误'}</span></div>
+          <div class="timeline">${timeline}</div>
+          <div style="padding:0 20px">${ticks}</div>
+        </div>
+        <div class="panel loggrid">
+          <section class="events" aria-label="日志条目"></section>
+          <aside class="inspector" aria-label="事件详情"></aside>
+        </div>`;
+      const eventsContainer = $('.events');
+      const inspector = $('.inspector');
+      const level = $('#log-level');
+      const query = $('#log-query');
+      const count = $('#count');
+      function draw() {
+        const text = query.value.trim().toLowerCase();
+        const selectedLevel = level.value;
+        const shown = events.filter(event => (!selectedLevel || event.level === selectedLevel)
+          && `${event.logger} ${event.message}`.toLowerCase().includes(text));
+        count.textContent = shown.length;
+        eventsContainer.innerHTML = `<div class="events-head"><span>时间</span><span>级别</span><span>日志内容</span></div>` +
+          (shown.length ? shown.map((event, index) => `<button class="event" type="button" data-event="${events.indexOf(event)}">
+            <time>${event.time}</time><em class="${event.level}">${event.level}</em><span>${event.message}</span>
+          </button>`).join('') : '<div class="empty">没有匹配的日志</div>');
+        const rows = [...eventsContainer.querySelectorAll('.event')];
+        rows.forEach(row => row.addEventListener('click', () => {
+          rows.forEach(item => item.classList.remove('selected'));
+          row.classList.add('selected');
+          const event = events[Number(row.dataset.event)];
+          inspector.innerHTML = `<div class="inspector-head"><small>事件详情</small><time>${event.time}</time></div>
+            <h2 class="${event.level === 'ERROR' ? 'bad' : ''}">${event.logger}</h2>
+            <p>原始消息</p><code>${event.message}</code>
+            ${event.level === 'ERROR' ? `<p>异常堆栈</p><code>SQLTransientConnectionException\n  at HikariPool.getConnection\n     (HikariPool.java:181)\n  at OrderWriter.flush\n     (OrderWriter.java:87)</code>` : ''}
+            <p>来源</p><code>/srv/${app.id}/logs/${app.id}.log</code>`;
+        }));
+        const preferred = rows.filter(row => events[Number(row.dataset.event)].level === 'ERROR').at(-1) || rows[0];
+        if (preferred) preferred.click();
+      }
+      draw();
+      level.addEventListener('change', draw);
+      query.addEventListener('input', draw);
+    }
+
+    function actionLabels(action) {
+      return ({ start: '启动', stop: '停止', restart: '重启', restore: '恢复上一版 JAR' })[action] || '操作';
+    }
+
+    function askAction(action, appId) {
+      const app = APP_BY_ID.get(appId);
+      if (!app) return;
+      const label = actionLabels(action);
+      if (action === 'restore') {
+        openConfirmDialog({
+          title: '恢复上一版 JAR？',
+          copy: `将在校验备份后停止 ${app.name}，恢复上一版 JAR 并重新启动。演示原型不会实际执行。`,
+          confirmLabel: '恢复并启动',
+          onConfirm: () => showToast('已提交恢复上一版 JAR 任务（演示）')
+        });
+        return;
+      }
+      openConfirmDialog({
+        title: `${label} ${app.name}？`,
+        copy: action === 'start'
+          ? '将启动应用并等待健康检查通过。演示原型不会实际执行。'
+          : action === 'stop'
+            ? '将向应用发送停止命令，未保存的运行数据可能需要人工核对。演示原型不会实际执行。'
+            : '将先停止再启动应用，期间服务会短暂不可用。演示原型不会实际执行。',
+        confirmLabel: `确认${label}`,
+        onConfirm: () => showToast(`已提交${label}任务（演示）`)
+      });
+    }
+
+    function askGroupAction(action, groupIndex) {
+      const group = GROUPS[groupIndex];
+      if (!group) return;
+      const label = actionLabels(action);
+      const count = APPS.filter(app => app.g === groupIndex).length;
+      openConfirmDialog({
+        title: `${label} ${group.name}？`,
+        copy: action === 'start'
+          ? `将按组内顺序启动 ${count} 个应用。演示原型不会实际执行。`
+          : action === 'stop'
+            ? `将按组内顺序倒序停止 ${count} 个应用。演示原型不会实际执行。`
+            : `将先按倒序停止，再按组设置重启 ${count} 个应用。演示原型不会实际执行。`,
+        confirmLabel: `确认${label}`,
+        onConfirm: () => showToast(`已提交整组${label}任务（演示）`)
+      });
+    }
+
+    // Event delegation for header, tabs, service actions, dialogs and the tab context menu.
+    $('#header').addEventListener('click', event => {
+      if (event.target.closest('#refresh-view')) refreshCurrentView();
+    });
+
+    $('#tags').addEventListener('click', event => {
+      const close = event.target.closest('.tag-close');
+      if (close) {
+        closeTag(close.closest('.tag-item').dataset.route);
+        return;
+      }
+      const tab = event.target.closest('.tag-btn');
+      if (tab) {
+        activateRoute(tab.closest('.tag-item').dataset.route);
+        return;
+      }
+      const action = event.target.closest('[data-tag-action]');
+      if (!action || action.disabled) return;
+      if (action.dataset.tagAction === 'close-others') closeOtherTags(activeRoute);
+      else closeAllTags();
+    });
+
+    $('#tags').addEventListener('keydown', event => {
+      const tab = event.target.closest('.tag-btn');
+      if (!tab) return;
+      const tabs = [...document.querySelectorAll('.tag-btn')];
+      const index = tabs.indexOf(tab);
+      let next = null;
+      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      if (next === null) return;
+      event.preventDefault();
+      tabs[next].focus();
+    });
+
+    $('#tags').addEventListener('contextmenu', event => {
+      const item = event.target.closest('.tag-item');
+      if (!item) return;
+      event.preventDefault();
+      openContextMenu(item.dataset.route, event.clientX, event.clientY);
+    });
+
+    $('#ctx').addEventListener('click', event => {
+      const button = event.target.closest('[data-ctx]');
+      if (!button || button.disabled) return;
+      const route = ctxRoute;
+      const action = button.dataset.ctx;
+      closeContextMenu();
+      if (action === 'refresh') refreshCurrentView();
+      else if (action === 'close') closeTag(route);
+      else if (action === 'others') closeOtherTags(route);
+      else closeAllTags();
+    });
+
+    document.addEventListener('click', event => {
+      if (!$('#ctx').hidden && !event.target.closest('#ctx')) closeContextMenu();
+      document.querySelectorAll('details.action-menu[open]').forEach(menu => {
+        if (!menu.contains(event.target)) menu.removeAttribute('open');
+      });
+    });
+
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !$('#ctx').hidden) {
+        closeContextMenu();
+        const activeTab = document.querySelector('.tag-item.active .tag-btn');
+        if (activeTab) activeTab.focus();
+      }
+    });
+
+    $('#main').addEventListener('click', event => {
+      const actionButton = event.target.closest('[data-action]');
+      if (actionButton) {
+        askAction(actionButton.dataset.action, actionButton.dataset.app);
+        return;
+      }
+      const groupButton = event.target.closest('[data-group-action]');
+      if (groupButton) {
+        event.target.closest('details.action-menu')?.removeAttribute('open');
+        const groupIndex = Number(groupButton.dataset.group);
+        if (groupButton.dataset.groupAction === 'settings') openGroupSettings(groupIndex);
+        else askGroupAction(groupButton.dataset.groupAction, groupIndex);
+        return;
+      }
+      const mapAction = event.target.closest('[data-map-action]');
+      if (mapAction) {
+        const action = mapAction.dataset.mapAction;
+        if (action === 'inventory') openInventoryDialog();
+        else if (action === 'new-group') openNewGroupDialog();
+        else if (action === 'new-app') openNewAppDialog(mapAction.dataset.group || '');
+        else if (action === 'upload-jar') openUploadJarDialog(APP_BY_ID.get(mapAction.dataset.app));
+        return;
+      }
+      if (event.target.closest('#add-monitor')) {
+        openMonitorDialog();
+        return;
+      }
+      const monitorToggle = event.target.closest('[data-monitor-toggle]');
+      if (monitorToggle) {
+        toggleMonitor(monitorToggle.dataset.monitorToggle);
+        return;
+      }
+      const monitorDelete = event.target.closest('[data-monitor-delete]');
+      if (monitorDelete) {
+        askDeleteMonitor(monitorDelete.dataset.monitorDelete);
+        return;
+      }
+      const fileItem = event.target.closest('[data-file-id]');
+      if (fileItem) {
+        selectedFile = fileItem.dataset.fileId;
+        render(false);
+        return;
+      }
+      if (event.target.closest('[data-files-refresh]')) {
+        render(false);
+        showToast('已刷新项目目录（演示）');
+        return;
+      }
+      const saveFile = event.target.closest('[data-save-file]');
+      if (saveFile) {
+        openConfirmDialog({
+          title: `保存 ${selectedFile}？`,
+          copy: '保存前会展示差异并检查文件是否被外部修改。演示原型不会写入文件。',
+          confirmLabel: '审阅差异',
+          onConfirm: () => showToast('已打开差异审阅（演示）')
+        });
+        return;
+      }
+      const argAdd = event.target.closest('[data-arg-add]');
+      if (argAdd) {
+        const list = document.getElementById(argAdd.dataset.argAdd === 'jvm' ? 'jvm-arg-list' : 'app-arg-list');
+        if (list) {
+          const row = document.createElement('div');
+          row.className = 'arg-row';
+          row.innerHTML = '<input aria-label="启动参数" placeholder="输入启动参数"><button class="tool danger" type="button" data-arg-remove>移除</button>';
+          list.append(row);
+          row.querySelector('input')?.focus();
+        }
+        return;
+      }
+      const argRemove = event.target.closest('[data-arg-remove]');
+      if (argRemove) {
+        argRemove.closest('.arg-row')?.remove();
+        return;
+      }
+      const saveLaunch = event.target.closest('[data-save-launch]');
+      if (saveLaunch) {
+        const app = APP_BY_ID.get(saveLaunch.dataset.saveLaunch);
+        if (app) openConfirmDialog({
+          title: '保存启动参数？',
+          copy: `将在下次启动或重启 ${app.name} 时生效。演示原型不会实际写入。`,
+          confirmLabel: '确认保存',
+          onConfirm: () => showToast('启动配置已保存（演示）')
+        });
+        return;
+      }
+      const followServer = event.target.closest('[data-follow-server]');
+      if (followServer) {
+        const app = APP_BY_ID.get(followServer.dataset.followServer);
+        if (app) openConfirmDialog({
+          title: '跟随服务器配置？',
+          copy: `将清除面板自定义参数，下次启动或重启 ${app.name} 时使用项目脚本默认配置。演示原型不会实际修改。`,
+          confirmLabel: '跟随服务器配置',
+          onConfirm: () => showToast('已恢复为跟随服务器配置（演示）')
+        });
+      }
+    });
+
+    $('#main').addEventListener('change', event => {
+      if (event.target.id === 'log-app') location.hash = `#logs/${event.target.value}`;
+    });
+
+    $('#dialog-cancel').addEventListener('click', () => {
+      pendingConfirm = null;
+      $('#action-dialog').close();
+    });
+    $('#dialog-confirm').addEventListener('click', () => {
+      const callback = pendingConfirm;
+      pendingConfirm = null;
+      $('#action-dialog').close();
+      if (callback) callback();
+    });
+    $('#action-dialog').addEventListener('click', event => {
+      if (event.target === $('#action-dialog')) {
+        pendingConfirm = null;
+        $('#action-dialog').close();
+      }
+    });
+    $('#action-dialog').addEventListener('close', () => { pendingConfirm = null; });
+    $('#form-dialog').addEventListener('click', event => {
+      if (event.target === $('#form-dialog')) $('#form-dialog').close();
+    });
+
+    openTags = loadTags();
+    window.addEventListener('hashchange', () => {
+      closeContextMenu();
+      render(true);
+    });
+    render();
+  </script>
+</body>
+</html>

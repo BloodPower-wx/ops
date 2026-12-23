@@ -1,0 +1,214 @@
+package ops
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestRepositoryMigratesAndLoadsEmptyInventory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "inventory.db")
+	repository, err := OpenRepository(path)
+	if err != nil {
+		t.Fatalf("OpenRepository() error = %v", err)
+	}
+	defer repository.Close()
+
+	inventory, err := repository.Inventory()
+	if err != nil {
+		t.Fatalf("Inventory() error = %v", err)
+	}
+	if len(inventory.Groups) != 0 || len(inventory.Services) != 0 {
+		t.Fatalf("initial inventory = %#v, want empty", inventory)
+	}
+	var version int
+	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 6 {
+		t.Fatalf("schema version = %d, want 6", version)
+	}
+	var foreignKeys int
+	if err := repository.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+		t.Fatal(err)
+	}
+	if foreignKeys != 1 {
+		t.Fatalf("foreign_keys pragma = %d, want 1", foreignKeys)
+	}
+}
+
+func TestRepositoryUpgradesV1WithoutLosingServices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inventory.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL);
+		CREATE TABLE services (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT NOT NULL,
+			script TEXT NOT NULL, log TEXT NOT NULL, rotation_marker TEXT NOT NULL, sort_order INTEGER NOT NULL);
+		INSERT INTO groups VALUES ('g','Orders',0);
+		INSERT INTO services VALUES ('b','g','Worker','/srv/worker/app.sh','/srv/worker/app.log','',1);
+		INSERT INTO services VALUES ('a','g','API','/srv/api/app.sh','/srv/api/app.log','/srv/api/rotate',0);
+		PRAGMA user_version = 1;`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenRepository(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	var version int
+	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+		t.Fatalf("schema version = %d, err = %v, want 6", version, err)
+	}
+	inventory, err := repository.Inventory()
+	if err != nil || len(inventory.Services) != 2 {
+		t.Fatalf("migrated inventory = %#v, err = %v", inventory, err)
+	}
+	first := inventory.Services[0]
+	if first.ID != "a" || first.Script != "/srv/api/app.sh" || first.Log != "/srv/api/app.log" || first.RotationMarker != "/srv/api/rotate" {
+		t.Fatalf("first migrated service = %#v", first)
+	}
+}
+
+func TestOpenRepositorySecuresDatabaseFileWithoutChangingExistingDirectory(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "inventory.db")
+	repository, err := OpenRepository(path)
+	if err != nil {
+		t.Fatalf("OpenRepository() error = %v", err)
+	}
+	defer repository.Close()
+	directoryInfo, err := os.Stat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	databaseInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directoryInfo.Mode().Perm() != 0o755 {
+		t.Fatalf("existing directory permissions changed to %o, want 755", directoryInfo.Mode().Perm())
+	}
+	if databaseInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("database permissions = %o, want 600", databaseInfo.Mode().Perm())
+	}
+}
+
+func TestOpenRepositoryCreatesPrivateDirectory(t *testing.T) {
+	databaseDirectory := filepath.Join(t.TempDir(), "data")
+	repository, err := OpenRepository(filepath.Join(databaseDirectory, "inventory.db"))
+	if err != nil {
+		t.Fatalf("OpenRepository() error = %v", err)
+	}
+	defer repository.Close()
+	directoryInfo, err := os.Stat(databaseDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directoryInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("new directory permissions = %o, want 700", directoryInfo.Mode().Perm())
+	}
+}
+
+func TestOpenRepositoryRejectsGroupWritableDirectoryWithoutChangingIt(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRepository(filepath.Join(directory, "inventory.db")); err == nil {
+		t.Fatal("OpenRepository() accepted a permissive database directory")
+	}
+	directoryInfo, err := os.Stat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directoryInfo.Mode().Perm() != 0o770 {
+		t.Fatalf("existing directory permissions changed to %o", directoryInfo.Mode().Perm())
+	}
+}
+
+func TestOpenRepositoryRejectsDatabaseSymlinkWithoutChangingTarget(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target.db")
+	path := filepath.Join(directory, "inventory.db")
+	if err := os.WriteFile(target, []byte("not a database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRepository(path); err == nil {
+		t.Fatal("OpenRepository() accepted database symlink")
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("symlink target permissions changed to %o", info.Mode().Perm())
+	}
+}
+
+func TestRepositoryPersistsOrderedInventoryAndCRUD(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inventory.db")
+	repository, err := OpenRepository(path)
+	if err != nil {
+		t.Fatalf("OpenRepository() error = %v", err)
+	}
+	if err := repository.CreateGroup(GroupInput{ID: "orders", Name: "Orders"}); err != nil {
+		t.Fatalf("CreateGroup() error = %v", err)
+	}
+	if err := repository.CreateGroup(GroupInput{ID: "billing", Name: "Billing"}); err != nil {
+		t.Fatalf("CreateGroup() error = %v", err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "orders-worker", GroupID: "orders", Name: "Worker", Script: "/srv/orders/worker/app.sh", Log: "/srv/orders/worker/worker.log"}); err != nil {
+		t.Fatalf("CreateService() error = %v", err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "orders-api", GroupID: "orders", Name: "API", Script: "/srv/orders/api/app.sh", Log: "/srv/orders/api/api.log", RotationMarker: "/srv/orders/api/run/logrotate.done"}); err != nil {
+		t.Fatalf("CreateService() error = %v", err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "orders-api", GroupID: "orders", Name: "Duplicate", Script: "/srv/orders/api/app.sh", Log: "/srv/orders/api/api.log"}); err != ErrAlreadyExists {
+		t.Fatalf("duplicate CreateService() error = %v, want ErrAlreadyExists", err)
+	}
+	if err := repository.DeleteGroup("orders"); err != ErrGroupNotEmpty {
+		t.Fatalf("DeleteGroup() error = %v, want ErrGroupNotEmpty", err)
+	}
+	if err := repository.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	repository, err = OpenRepository(path)
+	if err != nil {
+		t.Fatalf("reopen repository: %v", err)
+	}
+	defer repository.Close()
+	inventory, err := repository.Inventory()
+	if err != nil {
+		t.Fatalf("Inventory() error = %v", err)
+	}
+	if len(inventory.Groups) != 2 || inventory.Groups[0].ID != "orders" || inventory.Groups[1].ID != "billing" {
+		t.Fatalf("group order = %#v", inventory.Groups)
+	}
+	if got := inventory.Groups[0].Services; len(got) != 2 || got[0] != "orders-worker" || got[1] != "orders-api" {
+		t.Fatalf("service order = %#v", got)
+	}
+	if inventory.Services[1].RotationMarker != "/srv/orders/api/run/logrotate.done" {
+		t.Fatalf("rotation marker = %q", inventory.Services[1].RotationMarker)
+	}
+	if err := repository.DeleteService("orders-worker"); err != nil {
+		t.Fatalf("DeleteService() error = %v", err)
+	}
+	if err := repository.DeleteService("orders-api"); err != nil {
+		t.Fatalf("DeleteService() error = %v", err)
+	}
+	if err := repository.DeleteGroup("orders"); err != nil {
+		t.Fatalf("DeleteGroup() error = %v", err)
+	}
+}

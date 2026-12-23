@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JAR Ops · 视觉方向样张</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #10141b; color: #e7ebf1; font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1500px; margin: 0 auto; padding: 36px 28px 56px; }
+  header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+  header p { margin: 4px 0 0; color: #97a3b3; font-size: 13px; }
+  .note { color: #8e9aab; font-size: 12px; max-width: 560px; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
+  .card { border: 1px solid #263140; border-radius: 8px; background: #151b24; overflow: hidden; display: flex; flex-direction: column; }
+  .card img { display: block; width: 100%; height: auto; border-bottom: 1px solid #263140; }
+  .card-body { padding: 14px 16px 16px; display: grid; gap: 8px; }
+  .card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .card h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  .card .tag { color: #9ab0cc; font-size: 11px; letter-spacing: .04em; border: 1px solid #2d3b4d; padding: 1px 7px; border-radius: 3px; white-space: nowrap; }
+  .card p { margin: 0; color: #a7b2c1; font-size: 12.5px; line-height: 1.65; }
+  .card .links { display: flex; gap: 12px; margin-top: 2px; font-size: 12px; }
+  .card a { color: #86b3ff; text-decoration: none; }
+  .card a:hover { text-decoration: underline; }
+  .feature { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, .65fr); align-items: center; gap: 24px; margin-bottom: 36px; padding: 18px; border: 1px solid #263140; border-radius: 10px; background: #151b24; }
+  .feature > a { display: block; }
+  .feature img { display: block; width: 100%; height: auto; border: 1px solid #263140; border-radius: 6px; }
+  .feature-copy { display: grid; align-content: center; gap: 10px; padding: 6px 8px; }
+  .eyebrow { color: #79d3b4; font-size: 11px; letter-spacing: .1em; }
+  .feature h2 { margin: 0; font-size: 20px; line-height: 1.35; font-weight: 650; }
+  .feature p { margin: 0; color: #a7b2c1; font-size: 13px; line-height: 1.7; }
+  .link-button { width: fit-content; margin-top: 4px; padding: 7px 12px; border: 1px solid #33445a; border-radius: 5px; color: #b7d3ff; font-size: 12.5px; }
+  .link-button:hover { background: #1d2836; text-decoration: none; }
+  .module-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 0; }
+  .module-links a { padding: 6px 10px; border: 1px solid #2d3b4d; border-radius: 5px; color: #a9c6ef; font-size: 12px; }
+  .module-links a:hover { background: #1d2836; color: #dbe9ff; text-decoration: none; }
+  .section-title { margin: 0 0 14px; color: #9aa8ba; font-size: 13px; font-weight: 500; }
+  @media (max-width: 900px) { .feature { grid-template-columns: 1fr; } }
+  .foot { margin-top: 22px; color: #7f8c9d; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>JAR Ops · 视觉方向样张</h1>
+      <p>可点的静态原型，数据为演示数据，还没有接入真实系统。</p>
+    </div>
+    <p class="note">当前包含：应用全景、服务详情、日志排查、操作记录、中间件监测、启动配置、项目文件与 JAR，以及按路由打开的多页签导航。</p>
+  </header>
+  <section class="feature">
+    <a href="studio/"><img src="studio/tabs-light.png" alt="运行视图原型：多页签导航"></a>
+    <div class="feature-copy">
+      <span class="eyebrow">最新迭代</span>
+      <h2>运行视图 · 多页签导航</h2>
+      <p>应用全景支持新增应用、新增业务组、整组操作、组设置和导入 / 导出；服务详情可进入启动配置、项目文件和日志。操作记录带任务详情与失败日志入口，中间件监测可新增、暂停和删除，项目文件页包含配置预览和 JAR 版本信息。多页签支持关闭当前、关闭其他、关闭全部、右键菜单和刷新后保留。</p>
+      <a class="link-button" href="studio/">打开可点的原型 →</a>
+      <div class="module-links">
+        <a href="studio/#activity">操作记录</a>
+        <a href="studio/#monitor">中间件监测</a>
+        <a href="studio/#launch/data-sync">启动配置</a>
+        <a href="studio/#files/data-sync">项目文件</a>
+        <a href="studio/#logs/data-sync">日志排查</a>
+      </div>
+    </div>
+  </section>
+  <h2 class="section-title">之前的方向（保留对比）</h2>
+  <div class="grid">
+    <article class="card">
+      <a href="a-console.html"><img src="screenshots/a-console.png" alt="方案 A 云控制台"></a>
+      <div class="card-body">
+        <div class="card-top"><h2>A · 云控制台</h2><span class="tag">稳重 / 保守</span></div>
+        <p>深色侧栏、蓝色主操作、传统 Tab 筛选。最接近多数团队对“企业后台”的既有认知，学习成本最低。</p>
+        <div class="links"><a href="a-console.html">打开完整样张</a><a href="screenshots/a-console.png">查看大图</a></div>
+      </div>
+    </article>
+    <article class="card">
+      <a href="b-workbench.html"><img src="screenshots/b-workbench.png" alt="方案 B 技术工作台"></a>
+      <div class="card-body">
+        <div class="card-top"><h2>B · 技术工作台</h2><span class="tag">推荐 / 最有工程感</span></div>
+        <p>顶部导航 + 环境信息条，去掉侧栏；墨色主按钮、方形控件、实例列。更短的操作路径，更像工程团队自研的内部工具。</p>
+        <div class="links"><a href="b-workbench.html">打开完整样张</a><a href="screenshots/b-workbench.png">查看大图</a></div>
+      </div>
+    </article>
+    <article class="card">
+      <a href="c-modern.html"><img src="screenshots/c-modern.png" alt="方案 C 精炼企业风"></a>
+      <div class="card-body">
+        <div class="card-top"><h2>C · 精炼企业风</h2><span class="tag">现代 / 克制</span></div>
+        <p>浅色侧栏与细边框，状态用小色块标签，圆角和层级更克制。保留你原来的整体气质，但密度和细节更统一。</p>
+        <div class="links"><a href="c-modern.html">打开完整样张</a><a href="screenshots/c-modern.png">查看大图</a></div>
+      </div>
+    </article>
+  </div>
+  <p class="foot">示例数据：4 个业务组、14 个应用；状态包括运行中、已停止、未知，以及健康检查就绪/未配置两种结果。</p>
+</div>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "jar-ops-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "test:browser": "node --test e2e/activity.browser.mjs",
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "reka-ui": "2.11.0",
+    "tailwind-merge": "^3.7.3",
+    "vue": "3.5.31"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.2.1",
+    "@vitejs/plugin-vue": "6.0.4",
+    "playwright": "1.60.0",
+    "tailwindcss": "4.2.1",
+    "vite": "6.4.1"
+  }
+}

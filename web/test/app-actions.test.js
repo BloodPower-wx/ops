@@ -1,0 +1,315 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { computed, reactive, ref } from 'vue'
+import * as domain from '../src/domain.js'
+
+function windowDouble(overrides = {}) {
+  return {
+    location: { pathname: '/', search: '' },
+    history: { pushState() {} },
+    confirm: () => true,
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: callback => callback(),
+    ...overrides,
+  }
+}
+
+// Runs App.vue's <script setup> in a VM so the row-action helpers can be tested
+// without mounting the component or loading a DOM implementation.
+function appState(bindings, { fetch, window = windowDouble(), document = { hidden: false } } = {}) {
+  const source = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+  return runInNewContext(`${setup}\n;({ ${bindings} })`, {
+    ...domain,
+    computed,
+    reactive,
+    ref,
+    Error,
+    AbortController,
+    URLSearchParams,
+    fetch,
+    document,
+    onMounted() {},
+    onBeforeUnmount() {},
+    window,
+  })
+}
+
+test('an unknown status row explains why its lifecycle actions are disabled', () => {
+  const app = appState('actionDisabledReason, canRunServiceAction, rowBlockedReason, rowBlockedReasonId')
+  const service = { id: 'worker', name: '订单 API' }
+
+  assert.equal(app.rowBlockedReason(service), '状态未知，请刷新并检查应用')
+  assert.equal(app.rowBlockedReasonId(service), 'app-blocked-worker')
+  for (const action of ['start', 'stop', 'restart']) {
+    assert.equal(app.canRunServiceAction(service, action), false, `${action} should be disabled`)
+    assert.match(app.actionDisabledReason(service, action), /^状态未知/)
+  }
+})
+
+test('a row with an active job reports the busy reason for every lifecycle action', () => {
+  const app = appState('actionDisabledReason, canRunServiceAction, isBusy, jobs, rowBlockedReason')
+  app.jobs.value.push(reactive({ id: 'job-1', status: 'running', targetIds: ['worker'] }))
+  const service = { id: 'worker', name: '订单 API', status: 'running' }
+
+  assert.equal(app.isBusy('worker'), true)
+  assert.equal(app.rowBlockedReason(service), '应用正在执行任务')
+  for (const action of ['start', 'stop', 'restart']) {
+    assert.equal(app.canRunServiceAction(service, action), false, `${action} should be disabled`)
+    assert.equal(app.actionDisabledReason(service, action), '应用正在执行任务')
+  }
+})
+
+test('running and stopped rows keep their actions enabled without a blocked hint', () => {
+  const app = appState('actionDisabledReason, canRunServiceAction, rowBlockedReason, rowBlockedReasonId')
+  const running = { id: 'api', status: 'running' }
+  const stopped = { id: 'api', status: 'stopped' }
+
+  assert.equal(app.rowBlockedReason(running), '')
+  assert.equal(app.rowBlockedReasonId(running), null)
+  assert.equal(app.canRunServiceAction(running, 'stop'), true)
+  assert.equal(app.canRunServiceAction(running, 'restart'), true)
+  assert.equal(app.canRunServiceAction(running, 'start'), false)
+  assert.equal(app.actionDisabledReason(running, 'start'), '应用已运行')
+
+  assert.equal(app.rowBlockedReason(stopped), '')
+  assert.equal(app.canRunServiceAction(stopped, 'start'), true)
+  assert.equal(app.canRunServiceAction(stopped, 'stop'), false)
+  assert.equal(app.actionDisabledReason(stopped, 'stop'), '应用未运行')
+})
+
+test('application rows feature only the applicable start or stop action', () => {
+  const app = appState('primaryServiceAction, jobs')
+  const running = { id: 'api', status: 'running' }
+  const stopped = { id: 'worker', status: 'stopped' }
+
+  assert.equal(app.primaryServiceAction(running)?.id, 'stop')
+  assert.equal(app.primaryServiceAction(stopped)?.id, 'start')
+  assert.equal(app.primaryServiceAction({ id: 'unknown', status: 'unknown' }), undefined)
+
+  app.jobs.value.push({ id: 'job-1', status: 'running', targetIds: [running.id, stopped.id] })
+  assert.equal(app.primaryServiceAction(running), undefined)
+  assert.equal(app.primaryServiceAction(stopped), undefined)
+})
+
+test('the row file and log links navigate to the files page and the log page', () => {
+  const pushes = []
+  const app = appState('openServiceFiles, openServiceLogs', {
+    window: windowDouble({ history: { pushState: (state, title, path) => pushes.push(path) } }),
+  })
+
+  app.openServiceLogs({ id: 'worker' })
+  app.openServiceFiles({ id: 'order api' })
+
+  assert.deepEqual(pushes, ['/logs?app=worker', '/apps/order%20api/files'])
+})
+
+test('signing out clears the job list and stops polling', async () => {
+  const fetches = []
+  const cleared = []
+  let intervalCallback
+  let timer = 41
+  const app = appState('authenticated, jobs, scheduleRefresh, signOut', {
+    fetch: async path => {
+      fetches.push(path)
+      return new Response(null, { status: 204 })
+    },
+    window: windowDouble({
+      setInterval: callback => {
+        intervalCallback = callback
+        return ++timer
+      },
+      clearInterval: id => cleared.push(id),
+    }),
+  })
+  app.authenticated.value = true
+  app.jobs.value.push(reactive({ id: 'job-1', status: 'running', targetIds: ['worker'] }))
+  app.scheduleRefresh()
+  assert.equal(typeof intervalCallback, 'function')
+
+  await app.signOut()
+
+  assert.equal(app.authenticated.value, false)
+  assert.equal(app.jobs.value.length, 0)
+  assert.equal(cleared.at(-1), 42)
+  intervalCallback()
+  await Promise.resolve()
+  assert.deepEqual(fetches, ['/api/logout'])
+})
+
+
+test('group refresh pauses while hidden and resumes when visible', async () => {
+  const calls = []
+  let tick
+  const document = { hidden: true }
+  const app = appState('authenticated, scheduleRefresh, onVisibilityChange', {
+    document,
+    fetch: async path => { calls.push(path); return new Response(JSON.stringify({ groups: [] }), { headers: { 'content-type': 'application/json' } }) },
+    window: windowDouble({ setInterval: callback => { tick = callback; return 1 } }),
+  })
+  app.authenticated.value = true
+  app.scheduleRefresh()
+  tick()
+  await Promise.resolve()
+  assert.deepEqual(calls, [])
+  document.hidden = false
+  app.onVisibilityChange()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(calls, ['/api/groups', '/api/jobs'])
+})
+
+test('returning to an application file page revalidates a history request started before the tab was hidden', async () => {
+  const requests = []
+  const document = { hidden: false }
+  const app = appState('authenticated, restoreJobs, onVisibilityChange, onWindowFocus, serviceJarChangeKey', {
+    document,
+    window: windowDouble({ location: { pathname: '/apps/worker/files', search: '' } }),
+    fetch: path => path === '/api/jobs'
+      ? new Promise(resolve => requests.push(resolve))
+      : Promise.resolve(Response.json({ groups: [] })),
+  })
+  app.authenticated.value = true
+  const previous = app.restoreJobs()
+  document.hidden = true
+  app.onVisibilityChange()
+  document.hidden = false
+  app.onVisibilityChange()
+  app.onWindowFocus()
+  requests[0](Response.json({ jobs: [] }))
+  await previous
+  assert.equal(requests.length, 2)
+  requests[1](Response.json({
+    jobs: [{ id: 'replaced-jar', status: 'succeeded', finishedAt: '2026-11-18T00:00:00Z', steps: [{ serviceId: 'worker' }] }],
+  }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(app.serviceJarChangeKey('worker'), 'replaced-jar')
+  assert.equal(requests.length, 2)
+})
+
+test('restarting from the upload result sends the reviewed path and digest to the server', async () => {
+  const calls = []
+  const app = appState('restartUploadedJar, selectedJobId', {
+    window: windowDouble({ location: { pathname: '/apps/worker/files', search: '' } }),
+    fetch: async (path, options) => {
+      calls.push([path, JSON.parse(options.body)])
+      return Response.json({ jobId: 'restart-verified' }, { status: 202 })
+    },
+  })
+  const jar = { path: 'lib/worker.jar', sha256: 'ab'.repeat(32) }
+  await app.restartUploadedJar({ id: 'worker', name: 'Worker' }, jar)
+  assert.deepEqual(calls, [['/api/services/worker/actions', { action: 'restart', jar }]])
+  assert.equal(app.selectedJobId.value, 'restart-verified')
+})
+
+test('confirming a JAR restore submits the reviewed backup and opens operation records', async () => {
+  const calls = []
+  const app = appState('askForJarRestore, confirmAction, pendingAction, currentPage, jobs, selectedJobId', {
+    fetch: async (path, options) => {
+      calls.push([path, JSON.parse(options.body)])
+      return new Response(JSON.stringify({ jobId: 'restore-1' }), {
+        status: 202, headers: { 'content-type': 'application/json' },
+      })
+    },
+    window: windowDouble({ location: { pathname: '/apps/worker/files', search: '' } }),
+  })
+  const sha256 = 'ab'.repeat(32)
+  app.askForJarRestore({ id: 'worker', name: 'Worker' }, { path: 'lib/app.jar', backup: { sha256 } })
+  assert.equal(calls.length, 0)
+  await app.confirmAction()
+  assert.deepEqual(calls, [['/api/services/worker/jar/restore', { path: 'lib/app.jar', sha256 }]])
+  assert.equal(app.pendingAction.value, null)
+  assert.equal(app.currentPage.value, 'activity')
+  assert.equal(app.selectedJobId.value, 'restore-1')
+  assert.equal(app.jobs.value[0].action, 'restore-jar')
+})
+
+test('entering operation records loads jobs created in another tab', async () => {
+  const calls = []
+  const app = appState('authenticated, navigate, jobs', {
+    fetch: async path => {
+      calls.push(path)
+      return Response.json({ jobs: [{ id: 'other-tab', status: 'failed', steps: [{ serviceId: 'worker', action: 'start' }] }] })
+    },
+  })
+  app.authenticated.value = true
+  app.navigate('/activity')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(calls, ['/api/jobs'])
+  assert.equal(app.jobs.value[0]?.id, 'other-tab')
+})
+
+test('opening a newly uploaded task during an older list request revalidates the detail', async () => {
+  const requests = []
+  const app = appState('authenticated, restoreJobs, navigate, jobs, jobsLoading', {
+    fetch: () => new Promise(resolve => requests.push(resolve)),
+  })
+  app.authenticated.value = true
+  const previous = app.restoreJobs()
+  app.navigate('/activity?job=new-upload')
+  requests[0](Response.json({ jobs: [] }))
+  await previous
+  assert.equal(requests.length, 2)
+  assert.equal(app.jobsLoading.value, true)
+  requests[1](Response.json({ jobs: [{ id: 'new-upload', status: 'succeeded', steps: [] }] }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(app.jobs.value[0]?.id, 'new-upload')
+})
+
+test('job links and browser back use the selected server task', () => {
+  const window = windowDouble({ location: { pathname: '/activity', search: '?job=from-link' } })
+  const app = appState('navigate, onNavigation, selectedJobId', { window })
+  assert.equal(app.selectedJobId.value, 'from-link')
+  app.navigate('/activity?job=another')
+  assert.equal(app.selectedJobId.value, 'another')
+  app.onNavigation()
+  assert.equal(app.selectedJobId.value, 'from-link')
+})
+
+test('server job synchronization can recover a locally unconfirmed result without dropping a submission', async () => {
+  const app = appState('authenticated, restoreJobs, jobs', {
+    fetch: async () => Response.json({
+      jobs: [{ id: 'job-1', status: 'succeeded', action: 'upload-jar', targetName: 'Original worker name', steps: [{ serviceId: 'worker', action: 'upload-jar' }] }],
+    }),
+  })
+  app.authenticated.value = true
+  app.jobs.value = [
+    { localId: 'submitting', status: 'submitting' },
+    { id: 'job-1', localId: 'original-row', status: 'monitor_error' },
+  ]
+  await app.restoreJobs()
+  assert.equal(app.jobs.value.find(job => job.id === 'job-1')?.status, 'succeeded')
+  assert.equal(app.jobs.value.find(job => job.id === 'job-1')?.targetName, 'Original worker name')
+  assert.equal(app.jobs.value.find(job => job.id === 'job-1')?.localId, 'original-row')
+  assert.equal(app.jobs.value.filter(job => job.localId === 'submitting').length, 1)
+})
+
+test('local submission failures do not remove any of the 50 server records', async () => {
+  const jobs = Array.from({ length: 50 }, (_, index) => ({ id: 'server-' + index, status: 'succeeded' }))
+  const app = appState('authenticated, restoreJobs, jobs', { fetch: async () => Response.json({ jobs }) })
+  app.authenticated.value = true
+  app.jobs.value = [{ localId: 'submission', status: 'failed', createdAt: '2026-11-18T00:00:00Z' }]
+  await app.restoreJobs()
+  assert.equal(app.jobs.value.filter(job => job.id).length, 50)
+  assert.equal(app.jobs.value.some(job => job.id === 'server-49'), true)
+})
+
+test('unknown process status displays the diagnostic without weakening lifecycle guards', () => {
+  const app = appState('rowBlockedReason, canRunServiceAction')
+  const service = { id: 'worker', status: 'unknown', statusReason: '状态脚本超时，请检查应用目录和脚本。' }
+  assert.equal(app.rowBlockedReason(service), service.statusReason)
+  assert.equal(app.canRunServiceAction(service, 'stop'), false)
+})
+
+test('a persisted JAR restore retains its label after reload', async () => {
+  const app = appState('authenticated, restoreJobs, jobs, actionLabel', {
+    fetch: async () => new Response(JSON.stringify({
+      jobs: [{ id: 'restore-1', status: 'succeeded', steps: ['verify-jar', 'stop', 'restore-jar', 'start'].map(action => ({ serviceId: 'worker', action })) }],
+    }), { headers: { 'content-type': 'application/json' } }),
+  })
+  app.authenticated.value = true
+  await app.restoreJobs()
+  assert.equal(app.actionLabel(app.jobs.value[0].action), '恢复上一版 JAR')
+})

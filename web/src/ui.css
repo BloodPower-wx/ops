@@ -1,0 +1,52 @@
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--surface);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--primary-fill);
+  --color-primary-foreground: var(--on-solid);
+  --color-secondary: var(--tint);
+  --color-secondary-foreground: var(--secondary);
+  --color-muted: var(--tint);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: #fff;
+  --color-success: var(--green);
+  --color-success-soft: var(--green-soft);
+  --color-warning: var(--amber);
+  --color-warning-soft: var(--amber-soft);
+  --color-border: var(--line);
+  --color-input: var(--line-strong);
+  --color-ring: var(--focus);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--secondary);
+  --color-sidebar-primary: var(--primary-fill);
+  --color-sidebar-primary-foreground: var(--on-solid);
+  --color-sidebar-accent: var(--hover);
+  --color-sidebar-accent-foreground: var(--ink);
+  --color-sidebar-border: var(--line);
+  --color-sidebar-ring: var(--focus);
+  --color-chart-1: var(--primary-fill);
+  --color-chart-2: var(--green);
+  --color-chart-3: var(--amber);
+  --color-chart-4: var(--danger);
+  --color-chart-5: var(--accent);
+}
+
+@layer components {
+  .ui-button { border: 1px solid transparent; background-color: transparent; }
+}

@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { computed, ref, shallowRef } from 'vue'
+
+const read = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
+
+function uploadDialog({ metadata, confirm = () => true } = {}) {
+  const requests = []
+  const events = []
+  const mounted = []
+  const restarts = []
+  class FakeXHR {
+    upload = {}
+    open(method, url) { Object.assign(this, { method, url }); requests.push(this) }
+    send(body) { this.body = body }
+    abort() { this.aborted = true; this.onabort?.() }
+  }
+  class FakeFormData {
+    append(name, file) { Object.assign(this, { name, file }) }
+  }
+  const setup = read('JarUploadDialog.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+  const dialog = runInNewContext(`${setup}\n;({ chooseFile, targetPath, startUpload, progress, progressText, error, result, requestClose, restartNow })`, {
+    computed, ref, shallowRef,
+    defineProps: () => ({
+      service: { id: 'app' }, request: async () => {
+        if (!metadata) throw Object.assign(new Error('未找到 JAR'), { status: 404 })
+        return metadata
+      },
+      restart: async (service, jar) => { restarts.push([service.id, jar?.path, jar?.sha256]) },
+    }),
+    defineEmits: () => (...args) => events.push(args),
+    onMounted: callback => mounted.push(callback),
+    onBeforeUnmount() {},
+    window: { confirm },
+    XMLHttpRequest: FakeXHR, FormData: FakeFormData,
+  })
+  const loaded = Promise.all(mounted.map(callback => callback()))
+  return { dialog, requests, events, loaded, restarts, restartCount: () => restarts.length }
+}
+
+const choose = (dialog, name = 'new.jar', size = 2048) => dialog.chooseFile({ target: { files: [{ name, size }] } })
+
+test('upload entry stays visible and explains when upload is unavailable', () => {
+  const page = read('FilesPage.vue')
+  assert.match(page, /上传 JAR<\/button>/)
+  assert.match(page, /:disabled="[^"]*jarUploadBlocked/)
+  assert.match(page, /managementMode !== 'builtin'/)
+  assert.match(page, /serviceBusy/)
+  assert.match(page, /先切换为内置管理才能上传/)
+})
+
+test('uses current launch path or falls back to the selected filename', async () => {
+  const existing = uploadDialog({ metadata: { path: 'lib/app.jar', size: 1 } })
+  await existing.loaded
+  choose(existing.dialog)
+  assert.equal(existing.dialog.targetPath.value, 'lib/app.jar')
+  const missing = uploadDialog()
+  await missing.loaded
+  choose(missing.dialog)
+  assert.equal(missing.dialog.targetPath.value, 'new.jar')
+  missing.dialog.targetPath.value = 'lib/manual.jar'
+  choose(missing.dialog, 'other.jar')
+  assert.equal(missing.dialog.targetPath.value, 'lib/manual.jar')
+})
+
+test('reports progress, preserves the file after failure, and waits for an explicit restart', async () => {
+  const { dialog, requests, events, loaded, restarts, restartCount } = uploadDialog()
+  await loaded
+  choose(dialog)
+  dialog.startUpload()
+  const first = requests[0]
+  assert.equal(first.url, '/api/services/app/jar?path=new.jar')
+  first.upload.onprogress({ loaded: 1100, total: 2200, lengthComputable: true })
+  assert.equal(dialog.progress.value, 1024)
+  assert.match(dialog.progressText.value, /1,024.*2,048/)
+  first.status = 507
+  first.response = { error: '磁盘空间不足' }
+  first.onload()
+  assert.match(dialog.error.value, /磁盘空间不足/)
+  dialog.startUpload()
+  const retry = requests[1]
+  assert.equal(retry.body.file.name, 'new.jar')
+  retry.status = 200
+  retry.response = { path: 'new.jar', size: 2048, sha256: '1234567890abcdef', backup: true, canRestart: true }
+  retry.onload()
+  assert.equal(dialog.result.value.sha256.slice(0, 12), '1234567890ab')
+  assert.ok(events.some(([event]) => event === 'uploaded'))
+  assert.equal(restartCount(), 0)
+  await dialog.restartNow()
+  assert.equal(restartCount(), 1)
+  assert.deepEqual(restarts, [['app', 'new.jar', '1234567890abcdef']])
+  assert.match(read('JarUploadDialog.vue'), /上一版已备份.*无旧文件/)
+  assert.match(read('JarUploadDialog.vue'), /立即重启/)
+})
+
+test('cannot restart from the upload dialog when the launch path needs review', async () => {
+  const { dialog, requests, loaded, restartCount } = uploadDialog()
+  await loaded
+  choose(dialog)
+  dialog.startUpload()
+  requests[0].status = 200
+  requests[0].response = { path: 'new.jar', size: 2048, sha256: '1234567890abcdef', backup: false, canRestart: false }
+  requests[0].onload()
+  await dialog.restartNow()
+  assert.equal(restartCount(), 0)
+  assert.match(read('JarUploadDialog.vue'), /:disabled="!result.canRestart/)
+})
+
+test('a committed upload retains its job link and warning without offering an unsafe restart', async () => {
+  const { dialog, requests, loaded, restartCount } = uploadDialog()
+  await loaded
+  choose(dialog)
+  dialog.startUpload()
+  requests[0].status = 200
+  requests[0].response = { path: 'new.jar', size: 2048, sha256: '1234567890abcdef', jobId: 'task-1', warning: '无法确认磁盘同步', canRestart: true }
+  requests[0].onload()
+  assert.equal(dialog.result.value.jobId, 'task-1')
+  await dialog.restartNow()
+  assert.equal(restartCount(), 0)
+  assert.match(read('JarUploadDialog.vue'), /activityJobPath\(result.jobId\)/)
+})
+
+test('closing during upload requires confirmation and aborts after approval', async () => {
+  let confirmed = false
+  const { dialog, events, requests, loaded } = uploadDialog({ confirm: () => confirmed })
+  await loaded
+  choose(dialog)
+  dialog.startUpload()
+  dialog.requestClose()
+  assert.equal(requests[0].aborted, undefined)
+  confirmed = true
+  dialog.requestClose()
+  assert.equal(requests[0].aborted, true)
+  assert.ok(events.some(([event]) => event === 'close'))
+})
