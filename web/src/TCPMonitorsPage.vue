@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Badge from './components/ui/Badge.vue'
 import Button from './components/ui/Button.vue'
 import OpsDialog from './OpsDialog.vue'
@@ -18,6 +18,25 @@ const saving = ref(false)
 const statusLabels = { pending: '等待探测', up: '可连接', down: '连接失败', paused: '已暂停' }
 const statusTones = { pending: 'state-unknown', up: 'state-running', down: 'monitor-down' }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+const stateFilter = ref('')
+const visibleMonitors = computed(() => (monitors.value ?? []).filter(monitor =>
+  !stateFilter.value || (stateFilter.value === 'waiting' ? ['pending', 'paused'].includes(monitor.state) : monitor.state === stateFilter.value)))
+const overviewStats = computed(() => {
+  const list = monitors.value ?? []
+  const count = (...states) => list.filter(monitor => states.includes(monitor.state)).length
+  return [
+    { id: 'up', label: '可连接', sub: '最近一次探测成功', value: count('up'), tone: 'is-running' },
+    { id: 'down', label: '连接失败', sub: '请检查目标地址与网络', value: count('down'), tone: 'is-danger' },
+    { id: 'waiting', label: '等待 / 已暂停', sub: '尚未返回结果或已暂停', value: count('pending', 'paused'), tone: 'is-unknown' },
+  ]
+})
+function relativeTime(value) {
+  const diff = Date.now() - Date.parse(value)
+  if (!Number.isFinite(diff)) return String(value)
+  if (diff < 60000) return `${Math.max(0, Math.floor(diff / 1000))} 秒前`
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  return timeFormat.format(new Date(value))
+}
 let refreshRequest
 let refreshTimer
 let disposed = false
@@ -126,12 +145,36 @@ function confirmRemove(monitor) {
 
     <p v-if="listError" class="form-error" role="alert">读取监测结果失败。{{ listError }}</p>
     <p v-if="mutationError && !draft && !removing" class="form-error" role="alert">{{ mutationError }}</p>
+    <section v-if="monitors && monitors.length" class="overview-strip" aria-label="探测结果概览">
+      <div class="overview-intro">
+        <strong>探测概览</strong>
+        <small>{{ monitors.length }} 个监测项 · 每 10 秒自动刷新</small>
+      </div>
+      <button v-for="item in overviewStats" :key="item.id" type="button" class="overview-item"
+        :class="[item.tone, { 'has-zero': item.value === 0 }]" :aria-pressed="stateFilter === item.id"
+        @click="stateFilter = stateFilter === item.id ? '' : item.id">
+        <span class="overview-num">{{ item.value }}</span>
+        <span class="overview-text"><span class="overview-label">{{ item.label }}</span><span class="overview-sub">{{ item.sub }}</span></span>
+      </button>
+    </section>
     <section class="inventory" aria-label="TCP 监测项">
+      <div class="card-head">
+        <div>
+          <h2>监测结果</h2>
+          <p>对登记的主机和端口做 TCP 连通性探测。</p>
+        </div>
+        <span v-if="monitors" class="card-head-meta">{{ stateFilter ? `显示 ${visibleMonitors.length} / ${monitors.length} 个监测项` : `共 ${monitors.length} 个监测项` }}</span>
+      </div>
       <p v-if="!monitors && loading" class="inventory-empty" role="status">正在读取监测项…</p>
       <div v-else-if="monitors && !monitors.length" class="inventory-empty">
         <div class="empty-icon"><UiIcon name="activity" :size="25" /></div>
         <h2>暂无监测项</h2>
         <p>新增一个主机和端口开始监测，例如 redis.internal:6379。</p>
+      </div>
+      <div v-else-if="monitors && !visibleMonitors.length" class="inventory-empty">
+        <div class="empty-icon"><UiIcon name="search" :size="22" /></div>
+        <h2>没有符合条件的监测项</h2>
+        <p>再次点击上方已选中的统计项即可取消筛选。</p>
       </div>
       <div v-else-if="monitors" class="monitor-table-wrap" role="region" aria-label="监测结果" tabindex="0">
         <table class="application-table monitor-table">
@@ -142,14 +185,14 @@ function confirmRemove(monitor) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="monitor in monitors" :key="monitor.id" class="app-row">
+            <tr v-for="monitor in visibleMonitors" :key="monitor.id" class="app-row">
               <th scope="row" class="monitor-target"><strong>{{ monitor.name }}</strong><code>{{ monitor.address }}</code></th>
               <td>
                 <Badge class="state-badge" :class="statusTones[monitor.state]">{{ statusLabels[monitor.state] }}</Badge>
                 <p v-if="monitor.error && monitor.state === 'down'" class="monitor-result-error">{{ monitor.error }}</p>
               </td>
               <td>{{ monitor.intervalSeconds }} 秒</td>
-              <td><time v-if="monitor.checkedAt" :datetime="monitor.checkedAt">{{ timeFormat.format(new Date(monitor.checkedAt)) }}</time><span v-else>—</span></td>
+              <td><time v-if="monitor.checkedAt" :datetime="monitor.checkedAt" :title="timeFormat.format(new Date(monitor.checkedAt))">{{ relativeTime(monitor.checkedAt) }}</time><span v-else>—</span></td>
               <td>{{ monitor.elapsedMs == null ? '—' : `${monitor.elapsedMs} ms` }}</td>
               <td>
                 <div class="row-actions">
@@ -207,6 +250,9 @@ function confirmRemove(monitor) {
 .inventory-empty h2 { color: var(--ink); font-size: 15px; font-weight: 680; }
 .monitor-table { table-layout: auto; min-width: 730px; }
 .monitor-table th[scope="row"] { padding: 10px 16px 10px 18px; text-align: left; overflow-wrap: anywhere; }
+.monitor-table th:last-child, .monitor-table td:last-child { text-align: right; }
+.monitor-table .row-actions .ui-button { padding-inline: 5px; color: var(--accent); }
+.monitor-table .row-actions .ui-button:last-child { color: var(--danger); }
 .monitor-target { max-width: 290px; }
 .monitor-target code { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .monitor-result-error { max-width: 240px; margin: 4px 0 0; color: var(--danger); overflow-wrap: anywhere; }

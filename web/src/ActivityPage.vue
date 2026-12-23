@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { actionLabel, activityJobPath, formatJobTime, isJobResultUnconfirmed, isTerminalJobState, jobStateLabel } from './domain.js'
+import NativeSelect from './components/ui/NativeSelect.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps({
@@ -33,6 +34,15 @@ const visibleJobs = computed(() => {
   return props.jobs.filter(job =>
     (!appFilter.value || job.targetIds?.includes(appFilter.value)) &&
     (!resultFilter.value || resultFilter.value === jobResult(job)))
+})
+const overviewStats = computed(() => {
+  const count = result => props.jobs.filter(job => jobResult(job) === result).length
+  return [
+    { id: '', label: '全部记录', sub: '最近保留的操作任务', value: props.jobs.length, tone: '' },
+    { id: 'active', label: '进行中', sub: '等待执行或正在执行', value: count('active'), tone: 'is-running' },
+    { id: 'success', label: '已完成', sub: '执行成功', value: count('success'), tone: '' },
+    { id: 'failed', label: '失败', sub: '执行失败的任务', value: count('failed'), tone: 'is-danger' },
+  ]
 })
 watch(appsWithJobs, apps => {
   if (appFilter.value && !apps.some(app => app.id === appFilter.value)) appFilter.value = ''
@@ -89,6 +99,18 @@ function logPath(serviceId) {
 
 <template>
   <main class="workspace-main activity-page" aria-labelledby="workspace-title">
+    <section v-if="!selectedJobId && jobs.length" class="overview-strip" aria-label="操作记录概览">
+      <div class="overview-intro">
+        <strong>操作概览</strong>
+        <small>保留最近 50 条已结束的操作</small>
+      </div>
+      <button v-for="item in overviewStats" :key="item.id" type="button" class="overview-item"
+        :class="[item.tone, { 'has-zero': item.value === 0 }]" :aria-pressed="resultFilter === item.id"
+        @click="resultFilter = resultFilter === item.id && item.id !== '' ? '' : item.id">
+        <span class="overview-num">{{ item.value }}</span>
+        <span class="overview-text"><span class="overview-label">{{ item.label }}</span><span class="overview-sub">{{ item.sub }}</span></span>
+      </button>
+    </section>
     <div class="activity-content inventory">
       <header class="activity-toolbar">
         <template v-if="selectedJobId">
@@ -96,17 +118,20 @@ function logPath(serviceId) {
           <h2 ref="detailHeading" tabindex="-1">任务详情</h2>
         </template>
         <template v-else>
+          <h2>操作记录</h2>
           <label>应用
-            <select v-model="appFilter" aria-label="按应用筛选">
+            <NativeSelect v-model="appFilter" aria-label="按应用筛选">
               <option value="">全部应用</option>
               <option v-for="app in appsWithJobs" :key="app.id" :value="app.id">{{ app.name }}</option>
-            </select>
+            </NativeSelect>
           </label>
           <label>结果
-            <select v-model="resultFilter" aria-label="按结果筛选">
+            <NativeSelect v-model="resultFilter" aria-label="按结果筛选">
               <option v-for="option in resultOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
-            </select>
+            </NativeSelect>
           </label>
+          <button v-if="appFilter || resultFilter" type="button" class="clear-filters" @click="appFilter = ''; resultFilter = ''">清除筛选</button>
+          <span class="toolbar-meta">显示 {{ visibleJobs.length }} / {{ jobs.length }} 条</span>
         </template>
       </header>
       <div v-if="error" class="notice notice-error activity-error" role="alert">

@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
 test('monitor settings save a TCP address and interval, and pausing only changes the enabled flag', async () => {
   const source = readFileSync(new URL('../src/TCPMonitorsPage.vue', import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
   const calls = []
   const state = runInNewContext(`${setup}\n;({ openForm, draft, save, setEnabled })`, {
-    ref, AbortController,
+    ref, computed, AbortController,
     defineProps: () => ({ request: async (path, options) => {
       calls.push([path, options?.method, options?.body && JSON.parse(options.body)])
       return { monitors: [] }

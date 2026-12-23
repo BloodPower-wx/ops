@@ -123,6 +123,27 @@ function latest(id) { pane(id).follow = true; void nextTick(() => { const el = o
 function onScroll(id, event) { const el = event.target; pane(id).follow = el.scrollHeight - el.scrollTop - el.clientHeight <= 24 }
 function display(id) { const item = pane(id); const lines = item.archive ? item.archiveLines : item.paused ? item.frozen : item.lines; return item.filter ? lines.filter(line => line.toLowerCase().includes(item.filter.toLowerCase())) : lines }
 function displayText(id) { const lines = display(id); return lines.length ? lines.join('\n') + '\n' : '' }
+function logLevel(line) {
+  if (/\b(FATAL|ERROR)\b/.test(line)) return 'error'
+  if (/\bWARN\b/.test(line)) return 'warn'
+  if (/\b(DEBUG|TRACE)\b/.test(line)) return 'debug'
+  return 'info'
+}
+function lineSegments(line, keyword) {
+  if (!keyword) return [{ text: line, match: false }]
+  const lower = line.toLowerCase()
+  const needle = keyword.toLowerCase()
+  const parts = []
+  let start = 0
+  let index
+  while ((index = lower.indexOf(needle, start)) !== -1) {
+    if (index > start) parts.push({ text: line.slice(start, index), match: false })
+    parts.push({ text: line.slice(index, index + needle.length), match: true })
+    start = index + needle.length
+  }
+  if (start < line.length) parts.push({ text: line.slice(start), match: false })
+  return parts
+}
 function paneState(id) { const item = pane(id); if (item.archive) return item.archiveError ? '读取异常' : '归档预览'; if (item.problem) return '读取异常'; return item.state === 'live' ? '实时连接' : '连接中 / 重连中' }
 watch(ids, () => {
   pruneMissing(); updateURL(); mobilePane.value = validIds.value[0] ?? ''
@@ -140,9 +161,15 @@ watch(services, () => {
   validIds.value.forEach(id => { pane(id); if (!pane(id).datesLoaded) void loadDates(id) })
   connectIfNeeded()
 })
+function collapseExpanded() {
+  for (const id of Object.keys(panes)) if (panes[id]?.expanded) panes[id].expanded = false
+}
+function onKeydown(event) {
+  if (event.key === 'Escape') collapseExpanded()
+}
 watch(searchMode, () => connect())
-onMounted(() => { pruneMissing(); updateURL(); validIds.value.forEach(id => { pane(id); void loadDates(id) }); mobilePane.value = validIds.value[0] ?? ''; connect() })
-onBeforeUnmount(() => source?.close())
+onMounted(() => { pruneMissing(); updateURL(); validIds.value.forEach(id => { pane(id); void loadDates(id) }); mobilePane.value = validIds.value[0] ?? ''; connect(); window.addEventListener('keydown', onKeydown) })
+onBeforeUnmount(() => { source?.close(); window.removeEventListener('keydown', onKeydown) })
 </script>
 <template>
   <main class="logs-workspace" aria-labelledby="workspace-title">
@@ -161,6 +188,10 @@ onBeforeUnmount(() => source?.close())
               <UiIcon name="search" :size="16" /><span class="sr-only">搜索应用或业务组</span>
               <input v-model="searchApps" type="search" placeholder="搜索应用或业务组" />
             </label>
+            <div class="logs-picker-head">
+              <span>最多同时查看 4 个应用 · 已选 {{ selected.length }}</span>
+              <button type="button" :disabled="!selected.length" @click="ids = []">清空</button>
+            </div>
             <div v-if="available.length" class="logs-picker-list" role="group" aria-label="最多选择四个应用">
               <label v-for="service in available" :key="service.id">
                 <input type="checkbox" :checked="ids.includes(service.id)" :disabled="validIds.length >= 4 && !ids.includes(service.id)" @change="toggle(service.id)" />
@@ -172,7 +203,7 @@ onBeforeUnmount(() => source?.close())
         </PopoverPortal>
       </PopoverRoot>
     </Teleport>
-    <div class="logs-pane-tools"><Button :variant="searchMode ? 'outline' : 'default'" @click="searchMode = false">实时日志</Button><Button :variant="searchMode ? 'default' : 'outline'" @click="searchMode = true">异常检索</Button></div>
+    <div class="logs-mode-tabs"><Button :variant="searchMode ? 'outline' : 'default'" @click="searchMode = false">实时日志</Button><Button :variant="searchMode ? 'default' : 'outline'" @click="searchMode = true">异常检索</Button><span class="logs-mode-hint">最多同时查看 4 个应用 · 支持实时流与按日期归档回看</span></div>
     <LogSearchPanel v-if="searchMode" :services="services" :request="request" />
     <template v-else>
     <p v-if="selected.length !== ids.length" class="form-error">部分应用不存在，请在地址中移除后重试。</p>
@@ -182,11 +213,12 @@ onBeforeUnmount(() => source?.close())
         <header class="logs-pane-header">
           <UiIcon class="logs-pane-icon" name="terminal" :size="16" />
           <strong :title="service.name">{{ service.name }}</strong>
+          <span class="logs-pane-count" :title="pane(service.id).filter ? '筛选后的行数' : '已加载行数'">{{ display(service.id).length }} 行</span>
           <span class="logs-pane-state" :class="{ 'logs-state-live': !pane(service.id).archive && !pane(service.id).problem && pane(service.id).state === 'live' }">{{ paneState(service.id) }}</span>
           <Button variant="ghost" size="icon-sm" aria-label="日志路径" title="日志路径" @click="openSettings(service)">
             <UiIcon name="settings" :size="15" />
           </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="放大日志窗格" :title="pane(service.id).expanded ? '还原' : '放大'"
+          <Button variant="ghost" size="icon-sm" :aria-label="pane(service.id).expanded ? '还原日志窗格' : '放大日志窗格'" :title="pane(service.id).expanded ? '还原' : '放大'"
             :aria-pressed="pane(service.id).expanded" @click="pane(service.id).expanded = !pane(service.id).expanded">
             <UiIcon :name="pane(service.id).expanded ? 'minimize' : 'maximize'" :size="15" />
           </Button>
@@ -206,12 +238,13 @@ onBeforeUnmount(() => source?.close())
           <input v-model="pane(service.id).filter" type="search" placeholder="筛选日志" aria-label="搜索已加载日志" />
         </div>
         <p v-if="pane(service.id).gap" class="archive-note">连接已重置，期间日志可能有缺口。</p><p v-if="pane(service.id).archive ? pane(service.id).archiveError : pane(service.id).problem" class="form-error">{{ pane(service.id).archive ? pane(service.id).archiveError : pane(service.id).problem }}</p><p v-if="pane(service.id).archiveListError" class="form-error">{{ pane(service.id).archiveListError }}</p><p v-if="pane(service.id).truncated && pane(service.id).archive" class="archive-note">归档预览已截断。</p>
-        <pre :ref="el => outputs[service.id] = el" class="logs-output" tabindex="0" role="region" :aria-label="service.name + '日志内容'" :class="{ wrapped: pane(service.id).wrap }" @scroll.passive="onScroll(service.id, $event)"><code>{{ displayText(service.id) }}</code></pre>
+        <pre :ref="el => outputs[service.id] = el" class="logs-output" tabindex="0" role="region" :aria-label="service.name + '日志内容'" :class="{ wrapped: pane(service.id).wrap }" @scroll.passive="onScroll(service.id, $event)"><code><span v-for="(line, lineIndex) in display(service.id)" :key="lineIndex" class="log-line" :class="'log-' + logLevel(line)"><template v-for="(part, partIndex) in lineSegments(line, pane(service.id).filter)" :key="partIndex"><mark v-if="part.match">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template>{{ '\n' }}</span></code></pre>
       </section>
     </div>
     <div v-else-if="!ids.length" class="logs-empty">
       <div class="empty-icon"><UiIcon name="terminal" :size="22" /></div>
-      <p>选择应用后查看实时日志和归档。</p>
+      <strong>选择应用查看日志</strong>
+      <p>在右上角点击「选择应用」，最多同时查看 4 个应用的实时日志；需要按时间范围排查报错时，切换到「异常检索」。</p>
     </div>
     </template>
   </main>

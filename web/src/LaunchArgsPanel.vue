@@ -269,6 +269,13 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', warnUnload); 
       </template>
       <p v-if="loading" class="confirm-copy" role="status">正在读取脚本参数…</p>
       <form v-if="settings" class="create-form" @submit.prevent="save">
+        <div v-if="embedded" class="settings-heading">
+          <div>
+            <h2>{{ service.name }} · 启动配置</h2>
+            <p>修改 JVM 与应用参数，保存后在下次启动或重启时生效。</p>
+          </div>
+          <span class="settings-mode">{{ mode === 'custom' ? '面板自定义' : '跟随服务器配置' }}</span>
+        </div>
         <fieldset><legend>参数来源</legend>
           <label><input :disabled="saving" :checked="mode === 'follow'" type="radio" name="launch-source" value="follow" @change="selectMode('follow')" /> 跟随服务器配置</label>
           <label><input :disabled="saving" :checked="mode === 'custom'" type="radio" name="launch-source" value="custom" @change="selectMode('custom')" /> 使用面板自定义</label>
@@ -286,7 +293,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', warnUnload); 
           <p class="field-hint">未列出的堆、栈等参数由 JVM 启动时根据运行环境决定，页面不推测具体数值。</p>
         </details>
         <section class="launch-editor" aria-labelledby="launch-editor-title">
-        <div class="launch-section-heading"><div><h3 id="launch-editor-title">当前参数草稿</h3><p>修改常用项或在下方调整完整参数列表。</p></div></div>
+        <div class="launch-section-heading"><div><h3 id="launch-editor-title">当前参数草稿</h3><p>共 {{ draftArgs.jvmArgs.length + draftArgs.appArgs.length }} 项参数：{{ draftArgs.jvmArgs.length }} 项 JVM 参数、{{ draftArgs.appArgs.length }} 项应用参数；修改常用项或在下方调整完整参数列表。</p></div></div>
         <p v-if="duplicateOptions.length" class="notice notice-error" role="alert">重复参数 {{ duplicateOptions.join('、') }}，常用字段显示最后一项，修改时会合并同名参数。</p>
         <div class="common-args">
           <label v-for="(field, index) in commonFields" :key="field.name">

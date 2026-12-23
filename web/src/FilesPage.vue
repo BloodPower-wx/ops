@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { activityJobPath, diffLines, formatJobTime } from './domain.js'
 import { flattenTree } from './fileTree.js'
 import JarUploadDialog from './JarUploadDialog.vue'
+import UiIcon from './UiIcon.vue'
 const emit = defineEmits(['dirty-change', 'uploading-change', 'restore-jar', 'refresh-jobs', 'navigate'])
 const props = defineProps({
   service: { type: Object, required: true },
@@ -237,8 +238,9 @@ onBeforeUnmount(() => {
         </div>
       </dl>
     </section>
-    <div class="files-layout"><aside class="files-tree" aria-label="项目目录"><div class="files-tree-heading">项目目录</div><p v-if="rootLoading" class="files-tree-message" role="status">正在加载目录…</p><p v-else-if="!rows.length && !error" class="files-tree-message">目录为空</p><button v-for="row in rows" :key="row.path" type="button" class="file-row" :style="{ '--indent': row.depth * 14 + 'px' }" :title="fileTitle(row)" :disabled="busy || !row.available" :class="{ selected: !row.directory && currentPath === row.path }" :aria-expanded="row.directory ? isExpanded(row.path) : undefined" @click="row.directory ? toggleFolder(row.path) : open(row.path)">{{ row.directory ? (isExpanded(row.path) ? '▾' : '▸') : '·' }} {{ row.name }} <small v-if="row.available && !row.directory">{{ formatSize(row.size) }}</small></button></aside>
-      <section class="file-editor"><div v-if="!current" class="file-empty"><strong>选择文件</strong><p>从项目目录选择文件，查看内容或编辑配置。</p></div><template v-else><div class="file-header"><strong>{{ currentPath }}</strong><span>{{ current.size }} 字节</span><span v-if="current.modified">{{ new Date(current.modified).toLocaleString('zh-CN') }}</span><span v-if="dirty">未保存</span></div>
+    <div class="files-layout"><aside class="files-tree" aria-label="项目目录"><div class="files-tree-heading">项目目录</div><p v-if="rootLoading" class="files-tree-message" role="status">正在加载目录…</p><p v-else-if="!rows.length && !error" class="files-tree-message">目录为空</p><button v-for="row in rows" :key="row.path" type="button" class="file-row" :style="{ '--indent': row.depth * 14 + 'px' }" :title="fileTitle(row)" :disabled="busy || !row.available" :class="{ selected: !row.directory && currentPath === row.path }" :aria-expanded="row.directory ? isExpanded(row.path) : undefined" @click="row.directory ? toggleFolder(row.path) : open(row.path)"><UiIcon v-if="row.directory" name="chevron" :size="12" class="file-chevron" :class="{ open: isExpanded(row.path) }" /><UiIcon v-else name="file" :size="13" class="file-icon" /><span class="file-name">{{ row.name }}</span><small v-if="row.available && !row.directory">{{ formatSize(row.size) }}</small></button></aside>
+      <section class="file-editor"><div v-if="!current" class="file-empty"><strong>选择文件</strong><p>从左侧项目目录选择文件，查看内容或编辑 config/ 下的配置文件。</p><p class="file-empty-hint">上传或恢复 JAR 请使用右上角操作。</p></div><template v-else><div class="file-header"><strong>{{ currentPath }}</strong><span v-if="current.preview" class="file-badge" :class="editable ? 'file-badge-editable' : 'file-badge-readonly'">{{ editable ? '可编辑' : '仅查看' }}</span><span>{{ current.size }} 字节</span><span v-if="current.modified">{{ new Date(current.modified).toLocaleString('zh-CN') }}</span><span v-if="dirty" class="file-dirty">未保存</span></div>
+        <p v-if="current.preview && editable" class="file-edit-hint">支持编辑 config/ 目录下的 yml / properties / json / xml 文件；保存后不会自动重启应用。</p>
         <p v-if="!current.preview">文件较大或不是 UTF-8 文本，无法预览。</p><template v-else>
           <p v-if="current.mixed" class="field-hint">文件包含混合换行格式，仅供查看。</p>
           <div v-if="!review" class="file-input"><textarea v-model="draft" :readonly="!editable || busy" spellcheck="false" aria-label="文件内容" /></div>

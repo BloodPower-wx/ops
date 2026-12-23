@@ -7,7 +7,6 @@ import FilesPage from './FilesPage.vue'
 import InventoryTransfer from './InventoryTransfer.vue'
 import LaunchArgsPanel from './LaunchArgsPanel.vue'
 import UiIcon from './UiIcon.vue'
-import ThemeToggle from './ThemeToggle.vue'
 import Alert from './components/ui/Alert.vue'
 import Button from './components/ui/Button.vue'
 import Badge from './components/ui/Badge.vue'
@@ -29,8 +28,6 @@ import TableCell from './components/ui/TableCell.vue'
 import TableHead from './components/ui/TableHead.vue'
 import TableHeader from './components/ui/TableHeader.vue'
 import TableRow from './components/ui/TableRow.vue'
-import ToggleGroup from './components/ui/ToggleGroup.vue'
-import ToggleGroupItem from './components/ui/ToggleGroupItem.vue'
 import { buttonVariants } from './components/ui/buttonVariants'
 import { actionLabel, activityJobPath, canDeleteService, canRunAction, formatJobTime, formatStatus, hasAuthenticatedSession, isJobResultUnconfirmed, isTerminalJobState, jobStateLabel, serviceRegistrationPayload } from './domain.js'
 
@@ -83,15 +80,26 @@ const currentPage = computed(() => {
 const pageTitle = computed(() => ({
   apps: '应用管理', logs: '日志中心', 'tcp-monitors': '中间件监测', activity: '操作记录', files: '项目文件', settings: '启动配置',
 })[currentPage.value])
-const appsHeaderTitle = computed(() => currentPage.value === 'apps' && selectedGroup.value ? selectedGroup.value.name : pageTitle.value)
+const appsHeaderTitle = computed(() => currentPage.value === 'apps' && selectedGroup.value ? selectedGroup.value.name : '全部应用')
+const runningCount = computed(() => services.value.filter(service => serviceState(service) === 'running').length)
 const appsHeaderSummary = computed(() => {
   if (currentPage.value !== 'apps') return ''
   if (selectedGroup.value) {
-    const count = selectedGroup.value.services?.length ?? 0
-    return `${count} 个应用 · ${startModeLabel(selectedGroup.value.startMode)}`
+    const list = selectedGroup.value.services ?? []
+    const running = list.filter(service => serviceState(service) === 'running').length
+    return `${list.length} 个应用 · ${startModeLabel(selectedGroup.value.startMode)} · ${running} 个运行中`
   }
   if (!groups.value.length) return '创建业务组并登记应用后，可在这里查看状态和执行操作。'
-  return `${groups.value.length} 个业务组 · ${services.value.length} 个应用`
+  return `${groups.value.length} 个业务组 · ${services.value.length} 个应用 · ${runningCount.value} 个运行中`
+})
+const overviewStats = computed(() => {
+  const list = scopedServices.value
+  const count = state => list.filter(service => serviceState(service) === state).length
+  return [
+    { id: 'attention', label: '需要关注', sub: '未就绪或状态未知', value: list.filter(serviceNeedsAttention).length, tone: 'is-danger' },
+    { id: 'running', label: '运行中', sub: '可执行停止或重启', value: count('running'), tone: 'is-running' },
+    { id: 'stopped', label: '已停止', sub: '可执行启动', value: count('stopped'), tone: '' },
+  ]
 })
 const fileService = computed(() => { const match = /^\/apps\/([^/]+)\/(?:files|settings)$/.exec(routePath.value); return match ? services.value.find(service => service.id === decodeURIComponent(match[1])) : null })
 
@@ -118,14 +126,11 @@ const serviceActions = [
   { id: 'restart', label: '重启', icon: 'refresh' },
 ]
 const formTitle = computed(() => ({ group: '新增业务组', 'group-settings': '组设置', service: '新增应用' })[formDialog.value])
-const statusOptions = computed(() => [
-  { id: 'all', label: '全部', value: scopedServices.value.length },
-  ...[
-    { id: 'running', label: '运行中' },
-    { id: 'stopped', label: '已停止' },
-    { id: 'unknown', label: '未知' },
-  ].map((item) => ({ ...item, value: scopedServices.value.filter((service) => serviceState(service) === item.id).length })),
-])
+function matchesStatusFilter(service) {
+  if (statusFilter.value === 'all') return true
+  if (statusFilter.value === 'attention') return serviceNeedsAttention(service)
+  return statusFilter.value === serviceState(service)
+}
 const visibleGroups = computed(() => {
   const needle = query.value.trim().toLocaleLowerCase()
   const matches = (value) => String(value ?? '').toLocaleLowerCase().includes(needle)
@@ -135,7 +140,7 @@ const visibleGroups = computed(() => {
       service,
       position: index + 1,
     })).filter(({ service }) =>
-      (statusFilter.value === 'all' || statusFilter.value === serviceState(service)) &&
+      matchesStatusFilter(service) &&
       (groupMatches || matches(service.name) || matches(service.id) || matches(service.appDir)))
       .map(item => ({ ...item, action: primaryServiceAction(item.service) }))
     return items.length || (!group.services?.length && groupMatches && statusFilter.value === 'all')
@@ -147,6 +152,10 @@ const visibleServiceCount = computed(() => visibleGroups.value.reduce((count, en
 
 function serviceState(service) {
   return ['running', 'stopped'].includes(service.status) ? service.status : 'unknown'
+}
+
+function serviceNeedsAttention(service) {
+  return serviceState(service) === 'unknown' || (serviceState(service) === 'running' && service.readiness?.status === 'not_ready')
 }
 
 function selectGroup(id) {
@@ -480,6 +489,10 @@ function startModeLabel(mode) {
   return mode === 'parallel' ? '同时启动' : '顺序启动'
 }
 
+function groupRunningCount(group) {
+  return (group.services ?? []).filter(service => serviceState(service) === 'running').length
+}
+
 function groupActionDescription({ action, group }) {
   const count = group.services?.length ?? 0
   if (action === 'stop') return `包含 ${count} 个应用，将按组内顺序倒序停止。`
@@ -777,7 +790,6 @@ onBeforeUnmount(() => {
             <span class="brand-mark"><UiIcon name="logo" :size="22" /></span>
             <div><strong>JAR Ops</strong><span>运维控制台</span></div>
           </div>
-          <ThemeToggle />
         </div>
         <div class="login-content">
           <div class="login-symbol"><UiIcon name="lock" :size="23" /></div>
@@ -796,6 +808,11 @@ onBeforeUnmount(() => {
               {{ loginBusy ? '正在登录…' : '登录' }} <UiIcon name="arrow" :size="17" />
             </button>
           </form>
+          <ul class="login-features">
+            <li><UiIcon name="check" :size="14" />应用状态总览与整组启停</li>
+            <li><UiIcon name="check" :size="14" />实时日志与异常检索</li>
+            <li><UiIcon name="check" :size="14" />JAR 上传、备份恢复与启动参数配置</li>
+          </ul>
         </div>
       </section>
       <aside class="login-visual" aria-hidden="true">
@@ -804,7 +821,7 @@ onBeforeUnmount(() => {
           <circle cx="230" cy="165" r="126" stroke="var(--diagram-blue)" stroke-opacity=".28" stroke-dasharray="5 8"/>
           <circle cx="230" cy="165" r="89" stroke="var(--diagram-blue)" stroke-opacity=".25"/>
           <path d="M230 59v52m-54 54h-53m161 0h53m-107 53v51" stroke="var(--diagram-blue)" stroke-width="1.5"/>
-          <rect x="177" y="112" width="106" height="106" rx="25" fill="#1559d2"/>
+          <rect x="177" y="112" width="106" height="106" rx="25" fill="#1677ff"/>
           <path d="m230 137 27 15.5-27 15.5-27-15.5 27-15.5Zm-27 28.5 27 15.5 27-15.5m-54 12.5 27 15.5 27-15.5" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
           <g fill="#173352" stroke="var(--diagram-blue)" stroke-opacity=".55">
             <rect x="201" y="30" width="58" height="58" rx="15"/><rect x="65" y="136" width="58" height="58" rx="15"/>
@@ -874,7 +891,7 @@ onBeforeUnmount(() => {
                   <UiIcon name="chevron" :size="13" /><span class="breadcrumb-context" :title="fileService.name">{{ fileService.name }}</span>
                 </template>
               </template>
-              <span v-else>本机</span>
+              <span v-else>工作区</span>
               <UiIcon name="chevron" :size="13" />
               <h1 id="workspace-title" :title="pageTitle">{{ pageTitle }}</h1>
             </template>
@@ -888,7 +905,6 @@ onBeforeUnmount(() => {
               :aria-label="currentPage === 'activity' ? '刷新操作记录' : '刷新应用状态'"
               :title="currentPage === 'activity' ? '刷新操作记录' : '刷新应用状态'" @click="refreshWorkspace"><UiIcon name="refresh" :size="18" /></Button>
             </template>
-            <ThemeToggle />
             <div id="workspace-actions" class="workspace-actions"></div>
           </div>
         </header>
@@ -896,7 +912,7 @@ onBeforeUnmount(() => {
         <main v-if="currentPage === 'apps'" class="workspace-main apps-main" aria-labelledby="workspace-title">
           <div class="apps-page-head">
             <div class="min-w-0">
-              <h1 id="workspace-title" class="text-2xl font-semibold tracking-tight text-foreground">{{ appsHeaderTitle }}</h1>
+              <h1 id="workspace-title" class="text-xl font-semibold tracking-tight text-foreground">{{ appsHeaderTitle }}</h1>
               <p class="mt-1 text-sm text-muted-foreground">{{ appsHeaderSummary }}</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -923,18 +939,26 @@ onBeforeUnmount(() => {
             </div>
           </Alert>
 
+          <section v-if="groups.length" class="overview-strip" aria-label="应用状态概览">
+            <div class="overview-intro">
+              <strong>状态概览</strong>
+              <small>{{ selectedGroup ? selectedGroup.name : groups.length + ' 个业务组' }} · {{ scopedServices.length }} 个应用</small>
+            </div>
+            <button v-for="item in overviewStats" :key="item.id" type="button" class="overview-item"
+              :class="[item.tone, { 'has-zero': item.value === 0 }]" :aria-pressed="statusFilter === item.id"
+              @click="statusFilter = statusFilter === item.id ? 'all' : item.id">
+              <span class="overview-num">{{ item.value }}</span>
+              <span class="overview-text"><span class="overview-label">{{ item.label }}</span><span class="overview-sub">{{ item.sub }}</span></span>
+            </button>
+          </section>
+
           <section aria-labelledby="inventory-title">
             <Card class="inventory gap-0 overflow-hidden py-0">
               <h2 id="inventory-title" class="sr-only">应用列表</h2>
               <div class="inventory-toolbar">
-                <ToggleGroup :model-value="statusFilter" type="single" aria-label="按应用状态筛选"
-                  @update:model-value="statusFilter = $event">
-                  <ToggleGroupItem v-for="option in statusOptions" :key="option.id" :value="option.id" class="h-7 px-2.5">
-                    {{ option.label }}
-                    <span class="tabular-nums" :class="{ 'text-success': option.id === 'running', 'text-warning': option.id === 'unknown' }">{{ option.value }}</span>
-                  </ToggleGroupItem>
-                </ToggleGroup>
+                <span class="toolbar-title">应用列表</span>
                 <div class="inventory-filters">
+                  <Button v-if="query || statusFilter !== 'all'" variant="ghost" size="sm" @click="query = ''; statusFilter = 'all'">清除筛选</Button>
                   <label class="search-field">
                     <UiIcon name="search" :size="17" /><span class="sr-only">搜索应用</span>
                     <Input v-model="query" type="search" placeholder="搜索名称、ID 或路径" class="pl-9" />
@@ -992,20 +1016,27 @@ onBeforeUnmount(() => {
                       <div class="group-bar">
                         <div class="group-name"><UiIcon name="folder" :size="18" /><strong :title="group.name">{{ group.name }}</strong>
                           <span>{{ items.length === group.services?.length ? items.length : items.length + ' / ' + (group.services?.length ?? 0) }} 个应用</span>
+                          <span v-if="group.services?.length" class="group-running">运行中 {{ groupRunningCount(group) }}</span>
                           <span class="group-start-mode">{{ startModeLabel(group.startMode) }}</span>
                         </div>
                         <div class="group-actions" role="group" :aria-label="group.name + '的组操作'">
                           <Button v-if="!group.services?.length" variant="ghost" size="sm" @click="openCreateService(group.id)">添加应用</Button>
+                          <template v-else>
+                            <Button variant="ghost" size="sm" :disabled="groupIsBusy(group) || groupRunningCount(group) === group.services.length"
+                              @click="askForAction('start', { scope: 'group', group })"><UiIcon name="play" :size="13" />启动整组</Button>
+                            <Button variant="ghost" size="sm" :disabled="groupIsBusy(group) || !groupRunningCount(group)"
+                              @click="askForAction('stop', { scope: 'group', group })"><UiIcon name="stop" :size="13" />停止整组</Button>
+                          </template>
                           <DropdownMenu>
                             <template #trigger>
-                              <Button variant="ghost" size="sm" :aria-label="group.name + '整组操作'">
-                                整组操作<UiIcon name="down" :size="14" />
+                              <Button variant="ghost" size="sm" :aria-label="group.name + '更多操作'">
+                                更多<UiIcon name="down" :size="14" />
                               </Button>
                             </template>
                             <template #default="{ afterClose }">
-                              <DropdownMenuItem v-for="action in group.services?.length ? serviceActions : []" :key="action.id"
-                                :disabled="groupIsBusy(group)" @select="afterClose(() => askForAction(action.id, { scope: 'group', group }))">
-                                <UiIcon :name="action.icon" :size="15" />整组{{ action.label }}
+                              <DropdownMenuItem v-if="group.services?.length" :disabled="groupIsBusy(group) || !groupRunningCount(group)"
+                                @select="afterClose(() => askForAction('restart', { scope: 'group', group }))">
+                                <UiIcon name="refresh" :size="15" />整组重启
                               </DropdownMenuItem>
                               <DropdownMenuItem :disabled="groupIsBusy(group)" @select="afterClose(() => openGroupSettings(group))">
                                 <UiIcon name="settings" :size="15" />组设置
@@ -1032,12 +1063,11 @@ onBeforeUnmount(() => {
                       <div class="app-status-line">
                         <Badge v-if="isBusy(service.id)" class="state-badge state-busy"><span class="spinner"></span>执行中</Badge>
                         <Badge v-else class="state-badge" :class="'state-' + serviceState(service)"><i></i>{{ formatStatus(serviceState(service)) }}</Badge>
-                        <small v-if="service.pid" class="pid-label">PID {{ service.pid }}</small>
-                      </div>
-                      <div v-if="service.readiness && serviceState(service) === 'running'" class="app-readiness">
-                        <span :class="'readiness-' + service.readiness.status">{{ readinessLabels[service.readiness.status] || readinessLabels.unknown }}</span>
-                        <time v-if="service.readiness.checkedAt" :datetime="service.readiness.checkedAt">{{ formatTime(service.readiness.checkedAt) }}</time>
-                        <small v-if="service.readiness.reason">{{ service.readiness.reason }}</small>
+                        <small v-if="service.pid" class="pid-label" :title="'进程号 ' + service.pid">PID {{ service.pid }}</small>
+                        <span v-if="service.readiness && serviceState(service) === 'running'" class="app-readiness-inline" :class="'readiness-' + service.readiness.status"
+                          :title="service.readiness.reason || (service.readiness.checkedAt ? '检查于 ' + formatTime(service.readiness.checkedAt) : undefined)">
+                          {{ readinessLabels[service.readiness.status] || readinessLabels.unknown }}<template v-if="service.readiness.status === 'not_ready' && service.readiness.reason"> · {{ service.readiness.reason }}</template>
+                        </span>
                       </div>
                       <small v-if="rowBlockedReason(service)" :id="rowBlockedReasonId(service)" class="field-hint app-blocked-reason">{{ rowBlockedReason(service) }}</small>
                       <a v-if="latestServiceJob(service.id)" class="app-job-link" :href="activityJobPath(latestServiceJob(service.id).id)"
@@ -1051,6 +1081,12 @@ onBeforeUnmount(() => {
                           @click="askForAction(action.id, { scope: 'service', service })">
                           <UiIcon :name="action.icon" :size="14" />{{ action.label }}
                         </Button>
+                        <Button class="restart-action" variant="ghost" size="sm"
+                          :disabled="!canRunServiceAction(service, 'restart')"
+                          :title="canRunServiceAction(service, 'restart') ? undefined : actionDisabledReason(service, 'restart')"
+                          @click="askForAction('restart', { scope: 'service', service })">
+                          <UiIcon name="refresh" :size="13" />重启
+                        </Button>
                         <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/logs?app=' + encodeURIComponent(service.id)" @click.exact.prevent="openServiceLogs(service)"><UiIcon name="terminal" :size="15" />日志</a>
                         <DropdownMenu>
                           <template #trigger>
@@ -1059,11 +1095,6 @@ onBeforeUnmount(() => {
                             </Button>
                           </template>
                           <template #default="{ afterClose }">
-                            <DropdownMenuItem :disabled="!canRunServiceAction(service, 'restart')"
-                              :title="canRunServiceAction(service, 'restart') ? undefined : actionDisabledReason(service, 'restart')"
-                              @select="afterClose(() => askForAction('restart', { scope: 'service', service }))">
-                              <UiIcon name="refresh" :size="15" />重启
-                            </DropdownMenuItem>
                             <DropdownMenuItem :disabled="isBusy(service.id)" @select="openLaunchSettings(service)">
                               <UiIcon name="settings" :size="15" />启动配置
                             </DropdownMenuItem>
