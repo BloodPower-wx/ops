@@ -35,6 +35,7 @@ type handler struct {
 	logSearchSlots chan struct{}
 	jarUploads     chan struct{}
 	jarCommitMu    sync.Mutex
+	updater        *panelUpdater
 	statusMu       sync.Mutex
 	statusRefresh  *statusRefresh
 }
@@ -44,10 +45,19 @@ func NewHandler(config ops.Config, manager *ops.Manager, repository *ops.Reposit
 }
 
 func NewHandlerWithTCPMonitor(config ops.Config, manager *ops.Manager, repository *ops.Repository, monitor *ops.TCPMonitor) http.Handler {
+	_, mux := buildHandler(config, manager, repository, monitor, nil)
+	return mux
+}
+
+func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repository, monitor *ops.TCPMonitor, update *panelUpdater) (*handler, http.Handler) {
+	if update == nil {
+		update = newPanelUpdater(config)
+	}
 	h := &handler{
 		config: config, manager: manager, repository: repository,
 		sessions: newSessionStore(), logins: newLoginLimiter(),
 		trustedProxies: config.Server.TrustedProxyPrefixes(),
+		updater:        update,
 		jarUploads:     make(chan struct{}, 2),
 		logSearchSlots: make(chan struct{}, 2),
 	}
@@ -85,11 +95,15 @@ func NewHandlerWithTCPMonitor(config ops.Config, manager *ops.Manager, repositor
 	mux.Handle("PUT /api/services/{id}/log-settings", h.requireSession(http.HandlerFunc(h.saveLogSettings)))
 	mux.Handle("GET /api/services/{id}/log-archives", h.requireSession(http.HandlerFunc(h.listArchives)))
 	mux.Handle("GET /api/services/{id}/log-archives/{date}", h.requireSession(http.HandlerFunc(h.archive)))
+	mux.Handle("GET /api/panel/update", h.requireSession(http.HandlerFunc(h.panelUpdateInfo)))
+	mux.Handle("POST /api/panel/update", h.requireSession(http.HandlerFunc(h.uploadPanelUpdate)))
+	mux.Handle("POST /api/panel/update/rollback", h.requireSession(http.HandlerFunc(h.rollbackPanelUpdate)))
+	mux.Handle("POST /api/panel/update/restart", h.requireSession(http.HandlerFunc(h.restartPanel)))
 	if monitor != nil {
 		registerTCPMonitorRoutes(mux, h.requireSession, monitor)
 	}
 	mux.Handle("/", staticHandler())
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return h, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			header := w.Header()
 			header.Set("Cache-Control", "no-store")

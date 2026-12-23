@@ -12,6 +12,7 @@ mkdir -p "$2"
 output_dir="$(cd "$2" && pwd)"
 work_dir="$(mktemp -d "$output_dir/.jar-ops-release.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
+version="$(git -C "$repo_dir" rev-parse --short HEAD 2>/dev/null || echo dev)"
 
 export COPYFILE_DISABLE=1
 source_dir="$work_dir/source"
@@ -44,7 +45,7 @@ cp "$repo_dir/web/src/components/ui/LICENSE.shadcn-vue" "$package_dir/deploy/"
         echo "Go 程序尚未嵌入启停脚本，无法生成发布包。" >&2
         exit 1
     fi
-    go build -mod=readonly -trimpath -buildvcs=false -o "$package_dir/jar-ops" .
+    go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X jarops/internal/web.BuildVersion=$version" -o "$package_dir/jar-ops" .
 )
 
 archive="$package_name.tar.gz"

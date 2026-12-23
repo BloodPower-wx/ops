@@ -6,6 +6,7 @@ import TCPMonitorsPage from './TCPMonitorsPage.vue'
 import FilesPage from './FilesPage.vue'
 import InventoryTransfer from './InventoryTransfer.vue'
 import LaunchArgsPanel from './LaunchArgsPanel.vue'
+import PanelUpdateDialog from './PanelUpdateDialog.vue'
 import UiIcon from './UiIcon.vue'
 import Alert from './components/ui/Alert.vue'
 import Button from './components/ui/Button.vue'
@@ -55,6 +56,7 @@ let jobsRefreshPending = false
 let jobChannel
 const monitoredJobs = new Set()
 const activeLaunchService = ref(null)
+const updateOpen = ref(false)
 const logoutBusy = ref(false)
 const groupFilter = ref('')
 const statusFilter = ref('all')
@@ -223,6 +225,7 @@ function clearSession() {
   pendingAction.value = null
   formDialog.value = null
   activeLaunchService.value = null
+  updateOpen.value = false
   window.clearInterval(refreshTimer)
 }
 
@@ -874,6 +877,9 @@ onBeforeUnmount(() => {
         <div class="sidebar-account">
           <span class="account-avatar" aria-hidden="true">管</span>
           <span class="account-name">管理员</span>
+          <button class="nav-signout" type="button" aria-label="面板更新" title="面板更新" @click="updateOpen = true">
+            <UiIcon name="upload" :size="18" />
+          </button>
           <button class="nav-signout" type="button" :disabled="logoutBusy" aria-label="退出登录" title="退出登录" @click="signOut">
             <UiIcon name="logout" :size="18" />
           </button>
@@ -1121,6 +1127,8 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+
+    <PanelUpdateDialog v-if="updateOpen" :request="request" @close="updateOpen = false" />
 
     <Dialog :open="Boolean(pendingAction)" @update:open="value => { if (!value && !submittingAction) pendingAction = null }">
       <DialogContent v-if="pendingAction" :busy="submittingAction" size="sm">

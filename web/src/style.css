@@ -581,6 +581,12 @@ a.app-job-link:hover { color: var(--accent); text-decoration: underline; text-un
 .jar-details dt { color: var(--muted); }
 .jar-details dd, .jar-upload .field-hint { overflow-wrap: anywhere; }
 .jar-upload progress { width: 100%; accent-color: var(--accent); }
+.panel-update .confirm-copy code { overflow-wrap: anywhere; }
+.panel-update-rollback { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.panel-update-rollback-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.panel-update-rollback-row .field-hint { min-width: 0; overflow-wrap: anywhere; }
+.panel-update-rollback .modal-actions { margin-top: 10px; }
+.panel-update-hint { margin-top: 10px; overflow-wrap: anywhere; }
 .files-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 0; flex: 1; min-height: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface); box-shadow: var(--card-shadow); }
 .files-tree, .file-editor { border: 0; border-radius: 0; padding: 0; overflow: auto; }
 .files-tree { padding: 10px 8px; border-right: 1px solid var(--line); background: var(--soft); }
