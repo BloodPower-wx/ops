@@ -174,7 +174,7 @@ onBeforeUnmount(() => { source?.close(); window.removeEventListener('keydown', o
 <template>
   <main class="logs-workspace" aria-labelledby="workspace-title">
     <Teleport defer to="#workspace-actions">
-      <PopoverRoot>
+      <PopoverRoot v-if="!searchMode">
         <PopoverTrigger as-child>
           <Button variant="outline" size="sm">
             <UiIcon name="plus" :size="15" />选择应用
@@ -203,7 +203,7 @@ onBeforeUnmount(() => { source?.close(); window.removeEventListener('keydown', o
         </PopoverPortal>
       </PopoverRoot>
     </Teleport>
-    <div class="logs-mode-tabs"><Button :variant="searchMode ? 'outline' : 'default'" @click="searchMode = false">实时日志</Button><Button :variant="searchMode ? 'default' : 'outline'" @click="searchMode = true">异常检索</Button><span class="logs-mode-hint">最多同时查看 4 个应用 · 支持实时流与按日期归档回看</span></div>
+    <div class="logs-mode-tabs"><Button :variant="searchMode ? 'outline' : 'default'" @click="searchMode = false">实时日志</Button><Button :variant="searchMode ? 'default' : 'outline'" @click="searchMode = true">异常检索</Button><span class="logs-mode-hint">{{ searchMode ? '按时间范围检索单个应用 · 单次最多 7 天' : '最多同时查看 4 个应用 · 支持实时流与按日期归档回看' }}</span></div>
     <LogSearchPanel v-if="searchMode" :services="services" :request="request" />
     <template v-else>
     <p v-if="selected.length !== ids.length" class="form-error">部分应用不存在，请在地址中移除后重试。</p>
