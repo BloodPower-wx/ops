@@ -38,6 +38,8 @@ export function serviceRegistrationPayload(draft) {
   }
   const rotationMarker = draft.rotationMarker?.trim()
   if (rotationMarker) payload.rotationMarker = rotationMarker
+  const port = draft.port?.trim()
+  if (port) payload.port = port
   return payload
 }
 
@@ -161,4 +163,10 @@ export function formatJobTime(value) {
 
 export function activityJobPath(id) {
   return '/activity?job=' + encodeURIComponent(id)
+}
+
+export function logsPathForServices(ids) {
+  const unique = [...new Set((ids ?? []).filter(Boolean))].slice(0, 4)
+  if (!unique.length) return '/logs'
+  return '/logs?' + unique.map(id => 'app=' + encodeURIComponent(id)).join('&')
 }

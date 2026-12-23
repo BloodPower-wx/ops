@@ -192,7 +192,7 @@ func TestMigrationFromV3KeepsExistingInventory(t *testing.T) {
 	if err := repo.CreateGroup(GroupInput{ID: "old", Name: "Old group"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.db.Exec("DROP TABLE jar_launches; DROP TABLE tcp_monitors; DROP TABLE jobs; PRAGMA user_version=3"); err != nil {
+	if _, err := repo.db.Exec("ALTER TABLE services DROP COLUMN port; DROP TABLE jar_launches; DROP TABLE tcp_monitors; DROP TABLE jobs; PRAGMA user_version=3"); err != nil {
 		t.Fatal(err)
 	}
 	repo.Close()

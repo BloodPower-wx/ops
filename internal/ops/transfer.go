@@ -56,7 +56,7 @@ func (r *Repository) ExportInventory() (InventoryDocument, error) {
 		exported := TransferGroup{GroupInput: GroupInput{ID: group.ID, Name: group.Name, StartMode: group.StartMode}, Services: make([]TransferService, 0, len(group.Services))}
 		for _, id := range group.Services {
 			service := services[id]
-			exported.Services = append(exported.Services, TransferService{ServiceInput: ServiceInput{ID: service.ID, Name: service.Name, GroupID: group.ID, AppDir: service.AppDir, Script: service.Script, Log: service.Log, RotationMarker: service.RotationMarker}, LaunchArgs: service.LaunchArgs})
+			exported.Services = append(exported.Services, TransferService{ServiceInput: ServiceInput{ID: service.ID, Name: service.Name, GroupID: group.ID, AppDir: service.AppDir, Script: service.Script, Log: service.Log, RotationMarker: service.RotationMarker, Port: service.Port}, LaunchArgs: service.LaunchArgs})
 		}
 		doc.Groups = append(doc.Groups, exported)
 	}
@@ -152,7 +152,7 @@ func (r *Repository) ImportInventoryWithPolicy(doc InventoryDocument, preview, s
 		for _, service := range group.Services {
 			existing := TransferService{}
 			var encoded string
-			err := tx.QueryRow(`SELECT id,name,group_id,script,app_dir,log,rotation_marker,launch_args FROM services WHERE id=?`, service.ID).Scan(&existing.ID, &existing.Name, &existing.GroupID, &existing.Script, &existing.AppDir, &existing.Log, &existing.RotationMarker, &encoded)
+			err := tx.QueryRow(`SELECT id,name,group_id,script,app_dir,log,rotation_marker,port,launch_args FROM services WHERE id=?`, service.ID).Scan(&existing.ID, &existing.Name, &existing.GroupID, &existing.Script, &existing.AppDir, &existing.Log, &existing.RotationMarker, &existing.Port, &encoded)
 			if err == nil {
 				if encoded != "" {
 					if err := json.Unmarshal([]byte(encoded), &existing.LaunchArgs); err != nil {
@@ -190,7 +190,7 @@ func (r *Repository) ImportInventoryWithPolicy(doc InventoryDocument, preview, s
 				}
 				encoded = string(data)
 			}
-			if _, err := tx.Exec(`INSERT INTO services(id,name,group_id,script,app_dir,log,rotation_marker,launch_args,sort_order) VALUES(?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM services WHERE group_id=?))`, service.ID, service.Name, group.ID, service.Script, service.AppDir, service.Log, service.RotationMarker, encoded, group.ID); err != nil {
+			if _, err := tx.Exec(`INSERT INTO services(id,name,group_id,script,app_dir,log,rotation_marker,port,launch_args,sort_order) VALUES(?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM services WHERE group_id=?))`, service.ID, service.Name, group.ID, service.Script, service.AppDir, service.Log, service.RotationMarker, service.Port, encoded, group.ID); err != nil {
 				return result, err
 			}
 			result.AddedServices++

@@ -48,6 +48,27 @@ func TestScriptRunnerReturnsUnknownWhenStatusCommandFails(t *testing.T) {
 	}
 }
 
+func TestScriptRunnerStatusReportsConfiguredPort(t *testing.T) {
+	for _, test := range []struct {
+		name, body, want string
+	}{
+		{"string port", `echo '{"status":"running","pid":42,"port":"8080"}'`, "8080"},
+		{"number port", `echo '{"status":"running","pid":42,"port":9090}'`, "9090"},
+		{"invalid port", `echo '{"status":"running","pid":42,"port":"not-a-port"}'`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "status.sh")
+			if err := os.WriteFile(script, []byte("#!/usr/bin/env bash\n"+test.body+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			status := (&ScriptRunner{StatusTimeout: time.Second}).Status(context.Background(), Service{Script: script})
+			if status.Status != "running" || status.Port != test.want {
+				t.Fatalf("Status() = %#v, want running with port %q", status, test.want)
+			}
+		})
+	}
+}
+
 func TestScriptRunnerStatusDiagnostics(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -115,6 +136,9 @@ func TestBuiltinStatusWithReadiness(t *testing.T) {
 	fast := runner.Status(t.Context(), service)
 	if fast.Status != "running" || fast.PID == nil || *fast.PID != os.Getpid() || fast.Readiness != nil {
 		t.Fatalf("Status() = %#v, want running without readiness", fast)
+	}
+	if fast.Port != "8080" {
+		t.Fatalf("Status() port = %q, want 8080 from config/.env", fast.Port)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "probe-called")); !os.IsNotExist(err) {
 		t.Fatalf("process-only check called curl, stat returned %v", err)

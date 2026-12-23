@@ -2,6 +2,7 @@ package ops
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,8 +27,8 @@ func TestRepositoryMigratesAndLoadsEmptyInventory(t *testing.T) {
 	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("schema version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("schema version = %d, want 7", version)
 	}
 	var foreignKeys int
 	if err := repository.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
@@ -61,8 +62,8 @@ func TestRepositoryUpgradesV1WithoutLosingServices(t *testing.T) {
 	}
 	defer repository.Close()
 	var version int
-	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
-		t.Fatalf("schema version = %d, err = %v, want 6", version, err)
+	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
+		t.Fatalf("schema version = %d, err = %v, want 7", version, err)
 	}
 	inventory, err := repository.Inventory()
 	if err != nil || len(inventory.Services) != 2 {
@@ -171,11 +172,14 @@ func TestRepositoryPersistsOrderedInventoryAndCRUD(t *testing.T) {
 	if err := repository.CreateService(ServiceInput{ID: "orders-worker", GroupID: "orders", Name: "Worker", Script: "/srv/orders/worker/app.sh", Log: "/srv/orders/worker/worker.log"}); err != nil {
 		t.Fatalf("CreateService() error = %v", err)
 	}
-	if err := repository.CreateService(ServiceInput{ID: "orders-api", GroupID: "orders", Name: "API", Script: "/srv/orders/api/app.sh", Log: "/srv/orders/api/api.log", RotationMarker: "/srv/orders/api/run/logrotate.done"}); err != nil {
+	if err := repository.CreateService(ServiceInput{ID: "orders-api", GroupID: "orders", Name: "API", Script: "/srv/orders/api/app.sh", Log: "/srv/orders/api/api.log", RotationMarker: "/srv/orders/api/run/logrotate.done", Port: "8080"}); err != nil {
 		t.Fatalf("CreateService() error = %v", err)
 	}
 	if err := repository.CreateService(ServiceInput{ID: "orders-api", GroupID: "orders", Name: "Duplicate", Script: "/srv/orders/api/app.sh", Log: "/srv/orders/api/api.log"}); err != ErrAlreadyExists {
 		t.Fatalf("duplicate CreateService() error = %v, want ErrAlreadyExists", err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "orders-bad", GroupID: "orders", Name: "Bad", Script: "/srv/orders/api/app.sh", Log: "/srv/orders/api/api.log", Port: "70000"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid port CreateService() error = %v, want ErrInvalidInput", err)
 	}
 	if err := repository.DeleteGroup("orders"); err != ErrGroupNotEmpty {
 		t.Fatalf("DeleteGroup() error = %v, want ErrGroupNotEmpty", err)
@@ -201,6 +205,9 @@ func TestRepositoryPersistsOrderedInventoryAndCRUD(t *testing.T) {
 	}
 	if inventory.Services[1].RotationMarker != "/srv/orders/api/run/logrotate.done" {
 		t.Fatalf("rotation marker = %q", inventory.Services[1].RotationMarker)
+	}
+	if inventory.Services[1].Port != "8080" {
+		t.Fatalf("port = %q, want 8080", inventory.Services[1].Port)
 	}
 	if err := repository.DeleteService("orders-worker"); err != nil {
 		t.Fatalf("DeleteService() error = %v", err)

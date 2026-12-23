@@ -204,6 +204,37 @@ test('restarting from the upload result sends the reviewed path and digest to th
   assert.equal(app.selectedJobId.value, 'restart-verified')
 })
 
+test('confirming start or restart opens the application log instead of the operation record', async () => {
+  const pushes = []
+  const app = appState('askForAction, confirmAction, pendingAction, currentPage, jobs', {
+    fetch: async () => Response.json({ jobId: 'job-1' }, { status: 202 }),
+    window: windowDouble({ history: { pushState: (state, title, path) => pushes.push(path) } }),
+  })
+
+  app.askForAction('start', { scope: 'service', service: { id: 'orders api', name: '订单 API' } })
+  await app.confirmAction()
+  app.askForAction('restart', { scope: 'group', group: { id: 'orders', name: '订单', services: [{ id: 'api' }, { id: 'worker' }] } })
+  await app.confirmAction()
+
+  assert.equal(app.currentPage.value, 'logs')
+  assert.deepEqual(pushes, ['/logs?app=orders%20api', '/logs?app=api&app=worker'])
+  assert.equal(app.pendingAction.value, null)
+})
+
+test('confirming stop stays on the application list', async () => {
+  const pushes = []
+  const app = appState('askForAction, confirmAction, pendingAction, currentPage', {
+    fetch: async () => Response.json({ jobId: 'job-2' }, { status: 202 }),
+    window: windowDouble({ history: { pushState: (state, title, path) => pushes.push(path) } }),
+  })
+
+  app.askForAction('stop', { scope: 'service', service: { id: 'worker', name: '订单 API' } })
+  await app.confirmAction()
+
+  assert.equal(app.currentPage.value, 'apps')
+  assert.deepEqual(pushes, [])
+})
+
 test('confirming a JAR restore submits the reviewed backup and opens operation records', async () => {
   const calls = []
   const app = appState('askForJarRestore, confirmAction, pendingAction, currentPage, jobs, selectedJobId', {

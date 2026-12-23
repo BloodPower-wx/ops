@@ -68,10 +68,24 @@ type Service struct {
 	AppDir         string      `yaml:"-" json:"-"`
 	Log            string      `yaml:"-" json:"-"`
 	RotationMarker string      `yaml:"-" json:"-"`
+	Port           string      `yaml:"-" json:"-"`
 	LaunchArgs     *LaunchArgs `yaml:"-" json:"-"`
 }
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+func validPortNumber(value string) bool {
+	if value == "" || len(value) > 5 {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	port, err := strconv.Atoi(value)
+	return err == nil && port >= 1 && port <= 65535
+}
 
 // LoadConfig decodes server settings. Plaintext passwords are hashed before
 // returning and require owner-only permissions when reading from an *os.File.

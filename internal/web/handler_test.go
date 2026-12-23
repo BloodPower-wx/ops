@@ -190,10 +190,37 @@ func TestAuthenticatedGroupAndServiceCRUD(t *testing.T) {
 		t.Fatalf("delete empty group status = %d, body = %s", got.Code, got.Body.String())
 	}
 
-	serviceBody := `{"id":"new-svc","groupId":"g","name":"New Service","script":"` + script + `","log":"` + filepath.Join(dir, "new.log") + `","rotationMarker":""}`
+	serviceBody := `{"id":"new-svc","groupId":"g","name":"New Service","script":"` + script + `","log":"` + filepath.Join(dir, "new.log") + `","rotationMarker":"","port":"8080"}`
 	newService := authenticatedJSONRequest(t, handler, cookie, http.MethodPost, "/api/services", serviceBody)
 	if newService.Code != http.StatusCreated {
 		t.Fatalf("create service status = %d, body = %s", newService.Code, newService.Body.String())
+	}
+	invalidPort := authenticatedJSONRequest(t, handler, cookie, http.MethodPost, "/api/services", `{"id":"bad-port","groupId":"g","name":"Bad Port","script":"`+script+`","log":"`+filepath.Join(dir, "bad.log")+`","port":"abc"}`)
+	if invalidPort.Code != http.StatusBadRequest {
+		t.Fatalf("create service with invalid port status = %d, body = %s", invalidPort.Code, invalidPort.Body.String())
+	}
+	listed := authenticatedRequest(t, handler, cookie, http.MethodGet, "/api/groups")
+	var listing struct {
+		Groups []struct {
+			Services []struct {
+				ID   string `json:"id"`
+				Port string `json:"port"`
+			} `json:"services"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	var listedPort string
+	for _, group := range listing.Groups {
+		for _, service := range group.Services {
+			if service.ID == "new-svc" {
+				listedPort = service.Port
+			}
+		}
+	}
+	if listedPort != "8080" {
+		t.Fatalf("registered service port = %q, want 8080", listedPort)
 	}
 	if got := authenticatedRequest(t, handler, cookie, http.MethodDelete, "/api/groups/g"); got.Code != http.StatusConflict {
 		t.Fatalf("delete nonempty group status = %d, want %d", got.Code, http.StatusConflict)

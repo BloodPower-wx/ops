@@ -39,6 +39,7 @@ type ServiceInput struct {
 	AppDir         string `json:"appDir"`
 	Log            string `json:"log"`
 	RotationMarker string `json:"rotationMarker"`
+	Port           string `json:"port"`
 }
 
 type LogSettings struct {
@@ -125,10 +126,10 @@ func (r *Repository) migrate() error {
 	if err := r.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read SQLite schema version: %w", err)
 	}
-	if version > 6 {
-		return fmt.Errorf("database schema version %d is newer than supported version 6", version)
+	if version > 7 {
+		return fmt.Errorf("database schema version %d is newer than supported version 7", version)
 	}
-	if version == 6 {
+	if version == 7 {
 		return nil
 	}
 	tx, err := r.db.Begin()
@@ -184,6 +185,9 @@ func (r *Repository) migrate() error {
 			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
 		)`)
 	}
+	if version < 7 {
+		statements = append(statements, `ALTER TABLE services ADD COLUMN port TEXT NOT NULL DEFAULT ''`)
+	}
 	statements = append(statements,
 		`CREATE TABLE jar_launches (
 			service_id TEXT PRIMARY KEY REFERENCES services(id) ON DELETE CASCADE,
@@ -194,7 +198,7 @@ func (r *Repository) migrate() error {
 			pid INTEGER NOT NULL,
 			process_identity TEXT NOT NULL
 		)`,
-		`PRAGMA user_version = 6`,
+		`PRAGMA user_version = 7`,
 	)
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
@@ -233,7 +237,7 @@ func (r *Repository) Inventory() (Config, error) {
 	}
 
 	services := make([]Service, 0)
-	serviceRows, err := r.db.Query(`SELECT s.id, s.group_id, s.name, s.script, s.app_dir, s.log, s.rotation_marker, s.launch_args
+	serviceRows, err := r.db.Query(`SELECT s.id, s.group_id, s.name, s.script, s.app_dir, s.log, s.rotation_marker, s.port, s.launch_args
 		FROM services s JOIN groups g ON g.id = s.group_id
 		ORDER BY g.sort_order, s.sort_order, s.id`)
 	if err != nil {
@@ -242,7 +246,7 @@ func (r *Repository) Inventory() (Config, error) {
 	for serviceRows.Next() {
 		var service Service
 		var launchArgs string
-		if err := serviceRows.Scan(&service.ID, &service.GroupID, &service.Name, &service.Script, &service.AppDir, &service.Log, &service.RotationMarker, &launchArgs); err != nil {
+		if err := serviceRows.Scan(&service.ID, &service.GroupID, &service.Name, &service.Script, &service.AppDir, &service.Log, &service.RotationMarker, &service.Port, &launchArgs); err != nil {
 			_ = serviceRows.Close()
 			return Config{}, fmt.Errorf("read service: %w", err)
 		}
@@ -444,8 +448,8 @@ func (r *Repository) CreateService(input ServiceInput) error {
 	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM services WHERE group_id = ?", input.GroupID).Scan(&order); err != nil {
 		return fmt.Errorf("allocate service order: %w", err)
 	}
-	_, err = tx.Exec(`INSERT INTO services(id, group_id, name, script, app_dir, log, rotation_marker, sort_order)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, input.ID, input.GroupID, strings.TrimSpace(input.Name), input.Script, input.AppDir, filepath.Clean(input.Log), cleanOptional(input.RotationMarker), order)
+	_, err = tx.Exec(`INSERT INTO services(id, group_id, name, script, app_dir, log, rotation_marker, port, sort_order)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`, input.ID, input.GroupID, strings.TrimSpace(input.Name), input.Script, input.AppDir, filepath.Clean(input.Log), cleanOptional(input.RotationMarker), input.Port, order)
 	if err != nil {
 		return fmt.Errorf("insert service: %w", err)
 	}
@@ -580,6 +584,9 @@ func validateServiceInput(input ServiceInput) error {
 	}
 	if input.Script != "" && filepath.Base(input.Script) != "app.sh" {
 		return fmt.Errorf("%w: service script must point to app.sh", ErrInvalidInput)
+	}
+	if input.Port != "" && !validPortNumber(input.Port) {
+		return fmt.Errorf("%w: 端口需为 1-65535 的数字", ErrInvalidInput)
 	}
 	return validateLogSettings(LogSettings{Log: input.Log, RotationMarker: input.RotationMarker})
 }

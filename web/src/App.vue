@@ -17,8 +17,6 @@ import DialogDescription from './components/ui/DialogDescription.vue'
 import DialogFooter from './components/ui/DialogFooter.vue'
 import DialogHeader from './components/ui/DialogHeader.vue'
 import DialogTitle from './components/ui/DialogTitle.vue'
-import DropdownMenu from './components/ui/DropdownMenu.vue'
-import DropdownMenuItem from './components/ui/DropdownMenuItem.vue'
 import Input from './components/ui/Input.vue'
 import Label from './components/ui/Label.vue'
 import NativeSelect from './components/ui/NativeSelect.vue'
@@ -29,7 +27,7 @@ import TableHead from './components/ui/TableHead.vue'
 import TableHeader from './components/ui/TableHeader.vue'
 import TableRow from './components/ui/TableRow.vue'
 import { buttonVariants } from './components/ui/buttonVariants'
-import { actionLabel, activityJobPath, canDeleteService, canRunAction, formatJobTime, formatStatus, hasAuthenticatedSession, isJobResultUnconfirmed, isTerminalJobState, jobStateLabel, serviceRegistrationPayload } from './domain.js'
+import { actionLabel, activityJobPath, canDeleteService, canRunAction, formatJobTime, formatStatus, hasAuthenticatedSession, isJobResultUnconfirmed, isTerminalJobState, jobStateLabel, logsPathForServices, serviceRegistrationPayload } from './domain.js'
 
 const authenticated = ref(false)
 const checkingSession = ref(true)
@@ -47,7 +45,7 @@ const submittingAction = ref(false)
 const formDialog = ref(null)
 const formBusy = ref(false)
 const formError = ref('')
-const serviceDraft = ref({ id: '', name: '', groupId: '', appDir: '', log: '', rotationMarker: '' })
+const serviceDraft = ref({ id: '', name: '', groupId: '', appDir: '', log: '', rotationMarker: '', port: '' })
 const groupDraft = ref({ id: '', name: '', startMode: 'sequential', services: [] })
 const jobs = ref([])
 const jobsLoading = ref(false)
@@ -540,7 +538,12 @@ async function confirmAction() {
       action.error = job.error
       keepOpen = true
     } else if (!fileDirty.value && !settingsDirty.value) {
-      navigate(activityJobPath(job.id))
+      if (action.action === 'start' || action.action === 'restart') {
+        const targets = action.scope === 'group' ? (action.group.services ?? []) : [action.service]
+        navigate(logsPathForServices(targets.map(service => service.id)))
+      } else if (action.action === 'restore-jar') {
+        navigate(activityJobPath(job.id))
+      }
     }
   } finally {
     submittingAction.value = false
@@ -704,6 +707,7 @@ function openCreateService(groupId = selectedGroup.value?.id ?? groups.value[0]?
     appDir: '',
     log: '',
     rotationMarker: '',
+    port: '',
   }
   formDialog.value = 'service'
 }
@@ -1020,32 +1024,18 @@ onBeforeUnmount(() => {
                           <span class="group-start-mode">{{ startModeLabel(group.startMode) }}</span>
                         </div>
                         <div class="group-actions" role="group" :aria-label="group.name + '的组操作'">
-                          <Button v-if="!group.services?.length" variant="ghost" size="sm" @click="openCreateService(group.id)">添加应用</Button>
-                          <template v-else>
+                          <template v-if="group.services?.length">
                             <Button variant="ghost" size="sm" :disabled="groupIsBusy(group) || groupRunningCount(group) === group.services.length"
                               @click="askForAction('start', { scope: 'group', group })"><UiIcon name="play" :size="13" />启动整组</Button>
                             <Button variant="ghost" size="sm" :disabled="groupIsBusy(group) || !groupRunningCount(group)"
                               @click="askForAction('stop', { scope: 'group', group })"><UiIcon name="stop" :size="13" />停止整组</Button>
+                            <Button variant="ghost" size="sm" :disabled="groupIsBusy(group) || !groupRunningCount(group)"
+                              @click="askForAction('restart', { scope: 'group', group })"><UiIcon name="refresh" :size="13" />整组重启</Button>
                           </template>
-                          <DropdownMenu>
-                            <template #trigger>
-                              <Button variant="ghost" size="sm" :aria-label="group.name + '更多操作'">
-                                更多<UiIcon name="down" :size="14" />
-                              </Button>
-                            </template>
-                            <template #default="{ afterClose }">
-                              <DropdownMenuItem v-if="group.services?.length" :disabled="groupIsBusy(group) || !groupRunningCount(group)"
-                                @select="afterClose(() => askForAction('restart', { scope: 'group', group }))">
-                                <UiIcon name="refresh" :size="15" />整组重启
-                              </DropdownMenuItem>
-                              <DropdownMenuItem :disabled="groupIsBusy(group)" @select="afterClose(() => openGroupSettings(group))">
-                                <UiIcon name="settings" :size="15" />组设置
-                              </DropdownMenuItem>
-                              <DropdownMenuItem v-if="!group.services?.length" destructive @select="afterClose(() => askDeleteGroup(group))">
-                                <UiIcon name="trash" :size="15" />删除空组
-                              </DropdownMenuItem>
-                            </template>
-                          </DropdownMenu>
+                          <Button v-else variant="ghost" size="sm" @click="openCreateService(group.id)"><UiIcon name="plus" :size="13" />添加应用</Button>
+                          <Button variant="ghost" size="sm" :disabled="groupIsBusy(group)"
+                            @click="openGroupSettings(group)"><UiIcon name="settings" :size="13" />组设置</Button>
+                          <Button v-if="!group.services?.length" variant="ghost" size="sm" @click="askDeleteGroup(group)"><UiIcon name="trash" :size="13" />删除空组</Button>
                         </div>
                       </div>
                     </TableHead>
@@ -1064,6 +1054,7 @@ onBeforeUnmount(() => {
                         <Badge v-if="isBusy(service.id)" class="state-badge state-busy"><span class="spinner"></span>执行中</Badge>
                         <Badge v-else class="state-badge" :class="'state-' + serviceState(service)"><i></i>{{ formatStatus(serviceState(service)) }}</Badge>
                         <small v-if="service.pid" class="pid-label" :title="'进程号 ' + service.pid">PID {{ service.pid }}</small>
+                        <small v-if="service.port" class="port-label" :title="'监听端口 ' + service.port">端口 {{ service.port }}</small>
                         <span v-if="service.readiness && serviceState(service) === 'running'" class="app-readiness-inline" :class="'readiness-' + service.readiness.status"
                           :title="service.readiness.reason || (service.readiness.checkedAt ? '检查于 ' + formatTime(service.readiness.checkedAt) : undefined)">
                           {{ readinessLabels[service.readiness.status] || readinessLabels.unknown }}<template v-if="service.readiness.status === 'not_ready' && service.readiness.reason"> · {{ service.readiness.reason }}</template>
@@ -1088,30 +1079,21 @@ onBeforeUnmount(() => {
                           <UiIcon name="refresh" :size="13" />重启
                         </Button>
                         <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/logs?app=' + encodeURIComponent(service.id)" @click.exact.prevent="openServiceLogs(service)"><UiIcon name="terminal" :size="15" />日志</a>
-                        <DropdownMenu>
-                          <template #trigger>
-                            <Button variant="ghost" size="icon-sm" :aria-label="service.name + '更多操作'">
-                              <UiIcon name="more" :size="16" />
-                            </Button>
-                          </template>
-                          <template #default="{ afterClose }">
-                            <DropdownMenuItem :disabled="isBusy(service.id)" @select="openLaunchSettings(service)">
-                              <UiIcon name="settings" :size="15" />启动配置
-                            </DropdownMenuItem>
-                            <DropdownMenuItem as-child>
-                              <a class="menu-link" :href="'/apps/' + encodeURIComponent(service.id) + '/files'" @click.exact.prevent="openServiceFiles(service)">
-                                <UiIcon name="folder" :size="15" />{{ service.managementMode === 'builtin' ? '项目文件与 JAR' : '项目文件' }}
-                              </a>
-                            </DropdownMenuItem>
-                            <DropdownMenuItem v-if="service.managementMode === 'script'" :disabled="isBusy(service.id)"
-                              @select="afterClose(() => askForAction('use-builtin', { scope: 'service', service }))">
-                              <UiIcon name="swap" :size="15" />切换为内置管理
-                            </DropdownMenuItem>
-                            <DropdownMenuItem destructive :disabled="!canRemoveService(service)" @select="afterClose(() => askDeleteService(service))">
-                              <UiIcon name="trash" :size="15" />移除登记
-                            </DropdownMenuItem>
-                          </template>
-                        </DropdownMenu>
+                        <Button variant="ghost" size="sm" :disabled="isBusy(service.id)" @click="openLaunchSettings(service)">
+                          <UiIcon name="settings" :size="15" />启动配置
+                        </Button>
+                        <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/apps/' + encodeURIComponent(service.id) + '/files'" @click.exact.prevent="openServiceFiles(service)">
+                          <UiIcon name="folder" :size="15" />{{ service.managementMode === 'builtin' ? '项目文件与 JAR' : '项目文件' }}
+                        </a>
+                        <Button v-if="service.managementMode === 'script'" variant="ghost" size="sm" :disabled="isBusy(service.id)"
+                          @click="askForAction('use-builtin', { scope: 'service', service })">
+                          <UiIcon name="swap" :size="15" />切换为内置管理
+                        </Button>
+                        <Button variant="ghost" size="sm" class="remove-action" :disabled="!canRemoveService(service)"
+                          :title="canRemoveService(service) ? undefined : isBusy(service.id) ? '应用正在执行任务' : '请先停止应用再移除登记'"
+                          @click="askDeleteService(service)">
+                          <UiIcon name="trash" :size="15" />移除登记
+                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -1265,6 +1247,12 @@ onBeforeUnmount(() => {
               <Input id="new-service-log" v-model="serviceDraft.log" class="path-input font-mono" autocomplete="off" placeholder="留空时使用脚本日志"
                 aria-describedby="new-service-log-hint" />
               <p id="new-service-log-hint" class="text-xs text-muted-foreground">默认读取应用目录下的 <code>logs/&lt;JAR 文件名去掉 .jar&gt;.log</code>。应用自己写到其他文件时，填写其实际路径。</p>
+            </div>
+            <div class="grid gap-2">
+              <Label for="new-service-port">端口（可选）</Label>
+              <Input id="new-service-port" v-model="serviceDraft.port" inputmode="numeric" pattern="[0-9]{1,5}" title="1-65535 的数字" autocomplete="off" placeholder="例如：8080"
+                aria-describedby="new-service-port-hint" />
+              <p id="new-service-port-hint" class="text-xs text-muted-foreground">应用列表会显示监听端口。内置管理优先读取 <code>config/.env</code> 的 <code>APP_PORT</code>，未配置时显示这里填写的端口。</p>
             </div>
             <details class="form-advanced">
               <summary>日志归档设置 <span>可选</span></summary>

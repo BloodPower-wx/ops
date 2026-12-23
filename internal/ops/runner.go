@@ -20,6 +20,7 @@ const MaxCommandOutput = 64 * 1024
 type ServiceStatus struct {
 	Status       string           `json:"status"`
 	PID          *int             `json:"pid"`
+	Port         string           `json:"port,omitempty"`
 	StatusReason string           `json:"statusReason,omitempty"`
 	Readiness    *ReadinessStatus `json:"readiness,omitempty"`
 }
@@ -170,6 +171,7 @@ func (r *ScriptRunner) status(parent context.Context, service Service, details .
 	var payload struct {
 		Status   string          `json:"status"`
 		PID      *int            `json:"pid"`
+		Port     json.RawMessage `json:"port"`
 		Reason   json.RawMessage `json:"reason"`
 		Probe    json.RawMessage `json:"probe"`
 		ProbeKey json.RawMessage `json:"probeKey"`
@@ -180,6 +182,18 @@ func (r *ScriptRunner) status(parent context.Context, service Service, details .
 		return unknown("状态脚本输出无效，请检查 status --json")
 	}
 	status := ServiceStatus{Status: payload.Status, PID: payload.PID}
+	if len(payload.Port) > 0 {
+		var port string
+		if json.Unmarshal(payload.Port, &port) != nil {
+			var number json.Number
+			if json.Unmarshal(payload.Port, &number) == nil {
+				port = number.String()
+			}
+		}
+		if validPortNumber(port) {
+			status.Port = port
+		}
+	}
 	if payload.Status == "unknown" {
 		status.StatusReason = "状态脚本无法确认进程状态"
 		if builtin {

@@ -824,6 +824,9 @@ status_json() {
         pid="null"
     fi
     printf '{"status":"%s","pid":%s' "${state}" "${pid}"
+    if [[ -n "${APP_PORT}" ]]; then
+        printf ',"port":"%s"' "${APP_PORT}"
+    fi
     if [[ -n "${reason}" && -n "${mode}" ]]; then
         printf ',"reason":"%s"' "${reason}"
     fi

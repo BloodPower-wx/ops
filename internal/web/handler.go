@@ -190,8 +190,12 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 			if directory == "" {
 				mode, directory = "script", filepath.Dir(service.Script)
 			}
+			status := statuses[groupStart+index]
+			if status.Port == "" {
+				status.Port = service.Port
+			}
 			view.Services = append(view.Services, serviceView{
-				ID: service.ID, Name: service.Name, ServiceStatus: statuses[groupStart+index],
+				ID: service.ID, Name: service.Name, ServiceStatus: status,
 				ManagementMode: mode, AppDir: directory,
 				LogSettings: ops.LogSettings{Log: service.Log, RotationMarker: service.RotationMarker},
 			})

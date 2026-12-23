@@ -99,6 +99,13 @@ test('updating a common JVM option preserves unrelated argument order and values
   assert.deepEqual(setLaunchOption(['-Dkey=hello world'], '-Xms', ''), ['-Dkey=hello world'])
 })
 
+test('serviceRegistrationPayload includes an optional port when provided', () => {
+  const draft = { id: 'api', name: 'API', groupId: 'g', appDir: '/srv/api', log: '/srv/api/app.log', port: ' 8080 ' }
+  const payload = serviceRegistrationPayload(draft)
+  assert.equal(payload.port, '8080')
+  assert.equal(serviceRegistrationPayload({ ...draft, port: '  ' }).port, undefined)
+})
+
 test('log workspace query selects distinct applications up to four', async () => {
  const { logSelection } = await import('../src/domain.js')
  assert.deepEqual(logSelection('?app=a&app=a&app=b&app=c&app=d&app=e'), ['a', 'b', 'c', 'd'])
@@ -107,4 +114,12 @@ test('log workspace query selects distinct applications up to four', async () =>
 test('configuration diff identifies added, removed, and unchanged lines', async () => {
  const { diffLines } = await import('../src/domain.js')
  assert.deepEqual(diffLines('one\ntwo\nthree', 'one\nnew\nthree').map(item => [item.type, item.text]), [['same','one'], ['remove','two'], ['add','new'], ['same','three']])
+})
+
+test('lifecycle log links open distinct applications in order and cap at four panes', async () => {
+  const { logsPathForServices } = await import('../src/domain.js')
+  assert.equal(logsPathForServices(['a', 'a', 'b']), '/logs?app=a&app=b')
+  assert.equal(logsPathForServices(['a', 'b', 'c', 'd', 'e']), '/logs?app=a&app=b&app=c&app=d')
+  assert.equal(logsPathForServices(['order api']), '/logs?app=order%20api')
+  assert.equal(logsPathForServices([]), '/logs')
 })
