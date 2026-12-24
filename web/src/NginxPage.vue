@@ -883,7 +883,7 @@ onBeforeUnmount(() => {
               <button v-for="(item, index) in visibleOutline" :key="`${item.line}-${index}`" type="button" class="nginx-outline-row"
                 :class="{ active: `${item.depth}:${item.line}` === activeOutlineKey }" :style="{ paddingLeft: 8 + Math.min(item.depth, 6) * 11 + 'px' }"
                 :title="`跳转到第 ${item.line} 行：${item.label}`" @click="goToOutlineItem(item)">
-                <span class="nginx-outline-label">{{ item.label }} <em class="nginx-outline-line">:{{ item.line }}</em></span>
+                <span class="nginx-outline-label">{{ item.label }}</span>
                 <small v-if="item.detail">{{ item.detail }}</small>
               </button>
             </template>
@@ -1227,8 +1227,6 @@ onBeforeUnmount(() => {
 .nginx-outline-row:hover { background: var(--hover); color: var(--ink); }
 .nginx-outline-row.active { background: var(--accent-soft); color: var(--accent); }
 .nginx-outline-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nginx-outline-line { font-style: normal; color: var(--muted); font-size: 11px; }
-.nginx-outline-row.active .nginx-outline-line { color: var(--accent); }
 .nginx-outline-row small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nginx-outline-row.active small { color: var(--accent); opacity: 0.85; }
 
