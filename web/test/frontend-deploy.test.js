@@ -908,3 +908,86 @@ test('父页面处理导入完成结果并刷新项目列表', async () => {
   assert.match(page.transferNotice.value, /新增 2 个、更新 1 个/)
   assert.ok(requests.some(([p]) => p === '/api/frontend/targets'))
 })
+
+test('新增/编辑表单弹窗有未保存输入时关闭需确认，程序重置不误弹', async () => {
+  let allow = false
+  const { page, confirms, loaded } = deployPage({ confirm: () => allow })
+  await loaded
+
+  page.openAddForm()
+  page.addDraft.value = { name: '管理后台', dir: '/data/www/admin/dist' }
+  page.closeForm()
+  assert.equal(page.showAdd.value, true, 'dirty close must be blocked when user cancels')
+  assert.equal(page.addDraft.value.dir, '/data/www/admin/dist')
+  assert.equal(confirms.length, 1)
+
+  allow = true
+  page.closeForm()
+  assert.equal(page.showAdd.value, false)
+  assert.equal(confirms.length, 2)
+
+  // 未改动的编辑表单直接关闭，不弹确认。
+  page.openAddForm()
+  page.closeForm()
+  assert.equal(page.showAdd.value, false)
+  assert.equal(confirms.length, 2)
+})
+
+test('非空非 dist 目录收到 non_dist_dir 409 后需二次确认才重试携带 confirmNonDist', async () => {
+  let allow = false
+  const posts = []
+  const { page, loaded } = deployPage({
+    confirm: () => allow,
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (method === 'POST' && path === '/api/frontend/custom') {
+        const body = JSON.parse(options.body)
+        posts.push(body)
+        if (!body.confirmNonDist) {
+          throw Object.assign(new Error('目标目录已存在且不为空，但没有 index.html'), { status: 409, code: 'non_dist_dir' })
+        }
+        return { kind: 'custom', targetId: 'ft_nd', customId: 'ft_nd', name: body.name, dir: body.dir, distExists: true }
+      }
+      if (path === '/api/frontend/targets') return { targets: [], excluded: [], maxUploadBytes: 200 << 20 }
+      if (path.startsWith('/api/frontend/custom/ft_nd')) return { kind: 'custom', targetId: 'ft_nd', name: '数据目录', dir: '/srv/data-dir', distExists: true, backups: [] }
+      return null
+    },
+  })
+  await loaded
+  page.openAddForm()
+  page.addDraft.value = { name: '数据目录', dir: '/srv/data-dir' }
+
+  // 取消确认：只发一次 POST，表单保留并报友好取消原因。
+  await page.createCustomTarget()
+  assert.equal(posts.length, 1)
+  assert.ok(!posts[0].confirmNonDist)
+  assert.equal(page.showAdd.value, true)
+  assert.match(page.addError.value, /已取消保存/)
+
+  // 用户确认：带 confirmNonDist: true 重试成功并关闭弹窗。
+  allow = true
+  await page.createCustomTarget()
+  assert.equal(posts.length, 3)
+  assert.equal(posts[2].confirmNonDist, true)
+  assert.equal(page.showAdd.value, false)
+})
+
+test('前端在线文件编辑放弃未保存修改需要确认', async () => {
+  let allow = false
+  const dialog = filesDialogPage({
+    confirm: () => allow,
+    request: async (path) => {
+      const rel = new URL('http://localhost' + path).searchParams.get('path') ?? ''
+      if (!rel) return { type: 'directory', entries: [{ name: 'a.js', directory: false, size: 10, available: true }] }
+      return { type: 'file', preview: true, size: 6, version: 'v1', content: 'let a=1' }
+    },
+  })
+  await dialog.loaded
+  await dialog.page.openFile('a.js')
+  dialog.page.draft.value = 'let a=2'
+  dialog.page.resetDraft()
+  assert.equal(dialog.page.draft.value, 'let a=2', 'must not discard when confirm is cancelled')
+  allow = true
+  dialog.page.resetDraft()
+  assert.equal(dialog.page.draft.value, 'let a=1')
+})

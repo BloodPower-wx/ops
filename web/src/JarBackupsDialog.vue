@@ -13,6 +13,7 @@ const emit = defineEmits(['close', 'restored'])
 
 const current = ref(null)
 const backups = ref([])
+const problem = ref('')
 const limit = ref(20)
 const loading = ref(true)
 const error = ref('')
@@ -25,6 +26,7 @@ const endpoint = computed(() => `/api/services/${encodeURIComponent(props.servic
 async function load() {
   loading.value = true
   error.value = ''
+  problem.value = ''
   try {
     const [jarResult, history] = await Promise.all([
       props.request(endpoint.value).catch(() => null),
@@ -32,6 +34,7 @@ async function load() {
     ])
     current.value = jarResult
     backups.value = Array.isArray(history?.backups) ? history.backups : []
+    problem.value = typeof history?.problem === 'string' ? history.problem : ''
     if (history?.limit > 0) limit.value = history.limit
   } catch (cause) {
     error.value = cause.message
@@ -87,7 +90,7 @@ onMounted(load)
       <div class="modal-heading">
         <div>
           <h2 id="jar-backups-title">历史版本 · {{ service.name }}</h2>
-          <p class="field-hint jar-backups-subtitle">上传或还原替换 JAR 时会自动把旧版本重命名留存（最多最近 {{ limit }} 个）。还原会停止应用、替换 JAR 并启动，关闭弹窗后在底部运行现场直接看日志。</p>
+          <p class="field-hint jar-backups-subtitle">上传或还原替换 JAR 时，会自动把被替换的旧版本备份到数据库同级的 jar-backups 目录（最多保留 {{ limit }} 个，超出自动清理最旧版本）。列表中的长文件名是便于识别的展示名；还原会停止应用、替换 JAR 并启动，并在底部运行现场直接看日志。</p>
         </div>
         <button type="button" class="icon-button" aria-label="关闭历史版本对话框" :disabled="Boolean(restoringId)" @click="requestClose">
           <UiIcon name="close" />
@@ -105,9 +108,12 @@ onMounted(load)
         <span>{{ restoreError || error }}</span>
         <button v-if="error" class="notice-action" type="button" @click="load">重试</button>
       </div>
+      <div v-if="problem" class="notice notice-warning" role="status">
+        <span>{{ problem }}</span>
+      </div>
 
       <p v-if="loading" class="confirm-copy" role="status">正在读取历史版本…</p>
-      <p v-else-if="!backups.length" class="jar-backups-empty">暂无历史版本。上传新 JAR 替换现有版本后，被替换的旧版本会自动保留在这里。</p>
+      <p v-else-if="!backups.length" class="jar-backups-empty">{{ problem ? '暂时无法列出历史版本，请先处理上方的路径确认提示。' : '暂无历史版本。上传新 JAR 替换现有版本后，被替换的旧版本会自动备份到这里。' }}</p>
       <ul v-else class="jar-backups-list" aria-label="JAR 历史版本列表">
         <li v-for="(backup, index) in backups" :key="backup.id" class="jar-backup-item">
           <div class="jar-backup-info">

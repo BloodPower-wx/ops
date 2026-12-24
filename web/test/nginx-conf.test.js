@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   NGINX_SNIPPETS,
+  blockSnippetEdit,
   breadcrumbAt,
   buildServerBlock,
   formatNginx,
@@ -184,4 +185,19 @@ test('built-in snippets are unique and non-empty', () => {
     ids.add(snippet.id)
   }
   assert.ok(ids.has('proxy') && ids.has('websocket'))
+})
+
+test('blockSnippetEdit inserts below current line with matching indent without splitting statements', () => {
+  const doc = 'http {\n    server {\n        server_name example.com;\n        # next\n    }\n}\n'
+  // 光标在 server_name 中间（第 3 行），片段应插到该行下方而不是替换光标位置。
+  const edit = blockSnippetEdit(doc, 3, 'location /api/ {\n    proxy_pass http://127.0.0.1:8080;\n}\n')
+  assert.equal(edit.from, edit.to)
+  const next = doc.slice(0, edit.from) + edit.insert + doc.slice(edit.to)
+  assert.match(next, /        server_name example\.com;\n        location \/api\/ \{\n            proxy_pass http:\/\/127\.0\.0\.1:8080;\n        \}\n        # next/)
+
+  // 空白行直接填充该缩进。
+  const blankDoc = 'server {\n    \n}\n'
+  const blankEdit = blockSnippetEdit(blankDoc, 2, 'listen 80;\n')
+  const filled = blankDoc.slice(0, blankEdit.from) + blankEdit.insert + blankDoc.slice(blankEdit.to)
+  assert.equal(filled, 'server {\n    listen 80;\n}\n')
 })

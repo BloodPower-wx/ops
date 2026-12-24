@@ -342,7 +342,7 @@ async function request(path, options = {}) {
 
   const contentType = response.headers.get('content-type') ?? ''
   const body = contentType.includes('application/json') ? await response.json() : null
-  if (!response.ok) throw Object.assign(new Error(body?.error || body?.message || `请求失败（${response.status}）。`), { status: response.status })
+  if (!response.ok) throw Object.assign(new Error(body?.error || body?.message || `请求失败（${response.status}）。`), { status: response.status, code: body?.code })
   return body
 }
 
@@ -631,11 +631,10 @@ async function confirmAction() {
     if (!job.id) {
       action.error = job.error
       keepOpen = true
-    } else if (!fileDirty.value && !settingsDirty.value) {
-      if (action.action === 'start' || action.action === 'restart' || action.action === 'restore-jar') {
-        const targets = action.scope === 'group' ? (action.group.services ?? []) : [action.service]
-        openRuntimeDock(targets.map(service => service.id), job.id)
-      }
+    } else if (action.action === 'start' || action.action === 'restart' || action.action === 'restore-jar') {
+      // 已改为就地打开运行现场（不跳页），当前页有未保存草稿也应立即展示任务进度，避免静默执行。
+      const targets = action.scope === 'group' ? (action.group.services ?? []) : [action.service]
+      openRuntimeDock(targets.map(service => service.id), job.id)
     }
   } finally {
     submittingAction.value = false
@@ -1279,7 +1278,7 @@ onBeforeUnmount(() => {
                     <TableHead scope="col">PID / 内存</TableHead>
                     <TableHead scope="col">端口</TableHead>
                     <TableHead scope="col">访问地址</TableHead>
-                    <TableHead scope="col">上传 JAR</TableHead>
+                    <TableHead scope="col">JAR 版本</TableHead>
                     <TableHead scope="col" class="action-column">操作</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1369,7 +1368,7 @@ onBeforeUnmount(() => {
                     </TableCell>
                     <TableCell class="jar-cell">
                       <div class="jar-cell-actions">
-                        <Button size="sm" class="jar-upload-btn" :disabled="Boolean(jarUploadBlockedReason(service))"
+                        <Button variant="outline" size="sm" class="jar-upload-btn" :disabled="Boolean(jarUploadBlockedReason(service))"
                           :title="jarUploadBlockedReason(service) || '上传新 JAR 并自动留存旧版本，可立即重启查看日志'"
                           :aria-label="'上传更新 - ' + service.name" @click="openJarUpload(service)">上传更新</Button>
                         <Button variant="outline" size="sm" class="jar-history-btn" :disabled="Boolean(jarHistoryBlockedReason(service))"

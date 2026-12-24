@@ -171,3 +171,64 @@ func TestJarHistoryBoundsRetainedVersions(t *testing.T) {
 		t.Fatalf("latest displaced version must be retained")
 	}
 }
+
+func TestJarHistorySkipsCorruptVersionMetadata(t *testing.T) {
+	handler, _, cookie, appDir, dataDir := jarTestHandler(t)
+	installJarHistoryScript(t, appDir, dataDir)
+	const relative = "lib/app.jar"
+	for i := 1; i <= 3; i++ {
+		data := jarFixture(t, "META-INF/MANIFEST.MF", fmt.Sprintf("Manifest-Version: %d\n\n", i))
+		expectJarResponse(t, handler, jarUploadRequest(t, cookie, jarTestURL, relative, "app.jar", data), 200)
+	}
+	backups, _ := fetchJarHistory(t, handler, cookie, jarTestURL+"/backups")
+	if len(backups) != 2 {
+		t.Fatalf("expected 2 backups before corruption, got %d", len(backups))
+	}
+	// 破坏其中一个历史版本的 previous.json，后续上传与正常版本还原都不应被阻塞。
+	corruptMeta := filepath.Join(dataDir, "jar-backups", jarBackupKey(appDir, relative), jarBackupDirName, backups[1].ID, jarBackupMetadata)
+	if err := os.WriteFile(corruptMeta, []byte("{not-valid-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nextJar := jarFixture(t, "META-INF/MANIFEST.MF", "Manifest-Version: 4\n\n")
+	expectJarResponse(t, handler, jarUploadRequest(t, cookie, jarTestURL, relative, "app.jar", nextJar), 200)
+
+	after, _ := fetchJarHistory(t, handler, cookie, jarTestURL+"/backups")
+	if len(after) != 2 {
+		t.Fatalf("expected 2 valid backups after skipping corrupt one, got %d", len(after))
+	}
+	// 还原剩余的正常历史版本。
+	valid := after[len(after)-1]
+	payload, _ := json.Marshal(map[string]string{"path": relative, "sha256": valid.SHA256, "id": valid.ID})
+	res := authenticatedJSONRequest(t, handler, cookie, http.MethodPost, jarTestURL+"/restore", string(payload))
+	if res.Code != 202 {
+		t.Fatalf("restore valid backup after corruption: %d %s", res.Code, res.Body)
+	}
+}
+
+func TestJarBackupsReportsProblemWhenLaunchJarUnresolved(t *testing.T) {
+	handler, _, cookie, _, dataDir := jarTestHandler(t)
+	installJarHistoryScript(t, "", dataDir)
+	// 让 describe-launch 直接失败，模拟 APP_JAR 配置异常导致无法确认启动路径。
+	builtin := filepath.Join(dataDir, "builtin.sh")
+	writeFixture(t, builtin, `#!/bin/bash
+case "$3" in
+  describe-launch) exit 1 ;;
+  lock-path) printf 'run/app.lock\0' ;;
+  status) printf '{"status":"stopped","pid":null}' ;;
+esac
+`)
+	res := authenticatedRequest(t, handler, cookie, http.MethodGet, jarTestURL+"/backups")
+	if res.Code != http.StatusOK {
+		t.Fatalf("backups status = %d %s", res.Code, res.Body)
+	}
+	var body struct {
+		Problem string            `json:"problem"`
+		Backups []jarBackupRecord `json:"backups"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Problem == "" || len(body.Backups) != 0 {
+		t.Fatalf("expected problem hint with empty backups, got %+v", body)
+	}
+}

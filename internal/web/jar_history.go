@@ -182,6 +182,7 @@ func (h *handler) jarBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.TrimSpace(r.URL.Query().Get("path"))
+	problem := ""
 	if path != "" {
 		if !validJarPath(path) {
 			writeError(w, 400, "无效的 JAR 相对路径")
@@ -189,9 +190,11 @@ func (h *handler) jarBackups(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if launch, err := h.launchJar(r.Context(), id); err == nil {
 		path = launch.Jar
+	} else {
+		problem = "无法确认当前启动 JAR 路径（请检查 APP_JAR 配置）。原路径下的历史备份仍保留在服务器 jar-backups 目录中，确认启动路径后再还原。"
 	}
 	if path == "" {
-		writeJSON(w, 200, map[string]any{"path": "", "backups": []jarBackupRecord{}, "limit": maxJarBackupVersions})
+		writeJSON(w, 200, map[string]any{"path": "", "backups": []jarBackupRecord{}, "limit": maxJarBackupVersions, "problem": problem})
 		return
 	}
 	writeJSON(w, 200, map[string]any{

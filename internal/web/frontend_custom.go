@@ -19,6 +19,26 @@ func (h *handler) validateCustomFrontendDir(raw string) (string, error) {
 	return h.validateFrontendDir(raw, "", "")
 }
 
+// frontendNonDistDirWarning 检查已存在的非空目录是否缺少 index.html。
+// 发布会把整个原目录改名备份再替换，若误选了数据库/服务数据/Socket 所在目录后果严重，需显式确认。
+func frontendNonDistDirWarning(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	if info, statErr := os.Stat(filepath.Join(dir, "index.html")); statErr == nil && !info.IsDir() {
+		return ""
+	}
+	return fmt.Sprintf("目标目录 %s 已存在且不为空（%d 项），但根目录下没有 index.html，不像标准前端构建产物目录。发布会先把整个原目录改名备份再替换；若这里存放的是业务数据或 Unix Socket，相关服务会立即受影响", dir, len(entries))
+}
+
+func writeNonDistConfirmError(w http.ResponseWriter, message string) {
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error": message,
+		"code":  "non_dist_dir",
+	})
+}
+
 // validateFrontendDir 校验前端发布目录。ignoreCustomID 用于编辑手动地址时跳过自身；
 // ignoreServiceID 用于设置某内置应用的目录覆盖时跳过它自己的默认 front/dist 冲突判断。
 func (h *handler) validateFrontendDir(raw, ignoreCustomID, ignoreServiceID string) (string, error) {
@@ -155,8 +175,9 @@ func (h *handler) createCustomFrontend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
-		Dir  string `json:"dir"`
+		Name           string `json:"name"`
+		Dir            string `json:"dir"`
+		ConfirmNonDist bool   `json:"confirmNonDist"`
 	}
 	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "无效请求")
@@ -173,6 +194,12 @@ func (h *handler) createCustomFrontend(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if !body.ConfirmNonDist {
+		if msg := frontendNonDistDirWarning(dir); msg != "" {
+			writeNonDistConfirmError(w, msg)
+			return
+		}
 	}
 	target, err := h.repository.CreateFrontendTarget(ops.FrontendTargetInput{Name: name, Dir: dir})
 	if err != nil {
@@ -203,7 +230,8 @@ func (h *handler) updateCustomFrontend(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.frontendMu.Unlock()
 	id := r.PathValue("id")
-	if _, err := h.repository.FrontendTarget(id); err != nil {
+	existing, err := h.repository.FrontendTarget(id)
+	if err != nil {
 		if errors.Is(err, ops.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "前端地址不存在")
 		} else {
@@ -212,8 +240,9 @@ func (h *handler) updateCustomFrontend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
-		Dir  string `json:"dir"`
+		Name           string `json:"name"`
+		Dir            string `json:"dir"`
+		ConfirmNonDist bool   `json:"confirmNonDist"`
 	}
 	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "无效请求")
@@ -228,6 +257,13 @@ func (h *handler) updateCustomFrontend(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// 仅在改用了不同的发布目录且未确认时校验，纯改名不打扰。
+	if !body.ConfirmNonDist && dir != existing.Dir {
+		if msg := frontendNonDistDirWarning(dir); msg != "" {
+			writeNonDistConfirmError(w, msg)
+			return
+		}
 	}
 	updated, err := h.repository.UpdateFrontendTarget(id, ops.FrontendTargetInput{Name: name, Dir: dir})
 	if err != nil {
@@ -269,8 +305,9 @@ func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Req
 	}
 	defer h.frontendMu.Unlock()
 	var body struct {
-		Dir    *string `json:"dir"`
-		Hidden *bool   `json:"hidden"`
+		Dir            *string `json:"dir"`
+		Hidden         *bool   `json:"hidden"`
+		ConfirmNonDist bool    `json:"confirmNonDist"`
 	}
 	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "无效请求")
@@ -282,6 +319,7 @@ func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Req
 		return
 	}
 	current := settings[service.ID]
+	oldEffective := effectiveServiceFrontendDir(service, settings)
 	dir := current.Dir
 	hidden := current.Hidden
 	if body.Dir != nil {
@@ -303,6 +341,18 @@ func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Req
 			dir = resolved
 			if dir == defaultDir {
 				dir = ""
+			}
+		}
+	}
+	if !body.ConfirmNonDist {
+		newEffective := defaultDir
+		if dir != "" {
+			newEffective = dir
+		}
+		if newEffective != oldEffective {
+			if msg := frontendNonDistDirWarning(newEffective); msg != "" {
+				writeNonDistConfirmError(w, msg)
+				return
 			}
 		}
 	}

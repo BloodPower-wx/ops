@@ -525,3 +525,108 @@ nginx:
 		t.Fatal("LoadConfig() accepted unknown nginx field")
 	}
 }
+
+func TestNginxSitesAvailableAndInternalSymlink(t *testing.T) {
+	manager, confDir, _ := newTestNginx(t)
+	availableDir := filepath.Join(confDir, "sites-available")
+	enabledDir := filepath.Join(confDir, "sites-enabled")
+	for _, dir := range []string{availableDir, enabledDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := "server {\n    listen 80;\n    server_name example.com;\n}\n"
+	if err := os.WriteFile(filepath.Join(availableDir, "default"), []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(enabledDir, "default")
+	if err := os.Symlink(filepath.Join("..", "sites-available", "default"), linkPath); err != nil {
+		t.Fatal(err)
+	}
+	// 指向 confDir 外部的软链接仍然必须拒绝。
+	outside := filepath.Join(t.TempDir(), "outside.conf")
+	_ = os.WriteFile(outside, []byte("server {}\n"), 0o644)
+	_ = os.Symlink(outside, filepath.Join(enabledDir, "outside.conf"))
+
+	files, err := manager.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	linkTargets := map[string]string{}
+	for _, file := range files {
+		seen[file.Path] = true
+		linkTargets[file.Path] = file.LinkTo
+	}
+	if !seen["sites-available/default"] || !seen["sites-enabled/default"] || seen["sites-enabled/outside.conf"] {
+		t.Fatalf("files = %v", seen)
+	}
+	if linkTargets["sites-enabled/default"] != "sites-available/default" || linkTargets["sites-available/default"] != "" {
+		t.Fatalf("linkTo map = %v", linkTargets)
+	}
+
+	read, err := manager.ReadFile("sites-enabled/default")
+	if err != nil || read.Content != original {
+		t.Fatalf("read via symlink = %#v, err = %v", read, err)
+	}
+	updated := "server {\n    listen 8080;\n    server_name example.com;\n}\n"
+	saved, err := manager.SaveFile("sites-enabled/default", updated, read.Version)
+	if err != nil || saved.Content != updated {
+		t.Fatalf("save via symlink: content=%q err=%v", saved.Content, err)
+	}
+	linkInfo, err := os.Lstat(linkPath)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink must be preserved, info = %v, err = %v", linkInfo, err)
+	}
+	targetBody, err := os.ReadFile(filepath.Join(availableDir, "default"))
+	if err != nil || string(targetBody) != updated {
+		t.Fatalf("target file content = %q, err = %v", targetBody, err)
+	}
+	// 通过 sites-available 查看历史应能看到刚才通过 sites-enabled 保存的版本（按真实目标共享历史）。
+	backups, err := manager.History("sites-available/default")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("shared history = %#v, err = %v", backups, err)
+	}
+	if _, err := manager.ReadFile("sites-enabled/outside.conf"); !errors.Is(err, ErrNginxPath) {
+		t.Fatalf("external symlink must still be rejected, err = %v", err)
+	}
+
+	errItems := parseNginxTestErrors("nginx: [emerg] invalid directive in "+linkPath+":2\n", manager.detectLocked())
+	if len(errItems) != 1 || !errItems[0].Managed || errItems[0].Path != "sites-enabled/default" || errItems[0].Line != 2 {
+		t.Fatalf("error jump item = %#v", errItems)
+	}
+}
+
+func TestNginxUnreadyDetectionRetriesAndRefresh(t *testing.T) {
+	root := t.TempDir()
+	confDir := filepath.Join(root, "conf")
+	_ = os.MkdirAll(confDir, 0o755)
+	conf := filepath.Join(confDir, "nginx.conf")
+	_ = os.WriteFile(conf, []byte("events {}\n"), 0o644)
+	stateDir := filepath.Join(root, "state")
+	_ = os.MkdirAll(stateDir, 0o755)
+	bin := writeFakeNginx(t, root, conf, stateDir)
+	missingBin := filepath.Join(root, "missing-nginx")
+	manager := NewNginxManager(NginxConfig{Enabled: true, Bin: missingBin, Conf: conf}, filepath.Join(root, "backups"))
+	manager.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+
+	if got := manager.Status(); got.Ready {
+		t.Fatalf("expected unready before binary exists, got %#v", got)
+	}
+	// 在服务器上放置好二进制后，无需重启面板再次 Status 即可自动恢复。
+	_ = os.Rename(bin, missingBin)
+	manager.cfg.Bin = missingBin
+	if got := manager.Status(); !got.Ready || got.Bin != missingBin {
+		t.Fatalf("expected automatic recovery when unready, got %#v", got)
+	}
+	// 已就绪结果缓存后，显式 Refresh 应清除缓存重新探测新配置。
+	otherConf := filepath.Join(confDir, "other.conf")
+	_ = os.WriteFile(otherConf, []byte("events {}\n"), 0o644)
+	manager.cfg.Conf = otherConf
+	if got := manager.Status(); got.Conf == otherConf {
+		t.Fatalf("expected cached conf before Refresh, got %#v", got)
+	}
+	if got := manager.Refresh(); got.Conf != otherConf || !got.Ready {
+		t.Fatalf("expected refreshed conf after Refresh, got %#v", got)
+	}
+}

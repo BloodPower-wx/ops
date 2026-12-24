@@ -73,13 +73,15 @@ const activeOutlineKey = computed(() => {
 })
 const lastTest = computed(() => status.value?.lastTest ?? null)
 const testFreshPassed = computed(() => Boolean(lastTest.value?.passed && !lastTest.value?.stale))
-const reloadable = computed(() => Boolean(status.value?.ready && testFreshPassed.value && !hasUnsaved.value && !busy.value))
+const restartable = computed(() => Boolean(status.value?.ready && testFreshPassed.value && !hasUnsaved.value && !busy.value))
+const reloadable = computed(() => Boolean(restartable.value && status.value?.running !== false))
 const reloadHint = computed(() => {
   if (!status.value?.ready) return 'nginx 环境未就绪'
   if (hasUnsaved.value) return '有未保存的修改，请先保存并测试'
   if (!lastTest.value) return '请先测试配置，通过后才能重载或重启'
   if (!lastTest.value.passed) return '最近一次测试未通过，请修正后重新测试'
   if (lastTest.value.stale) return '配置在测试后已变化，请重新测试'
+  if (status.value?.running === false) return 'nginx 当前未运行，无法重载；请使用「重启」启动并应用配置'
   return '测试已通过且配置未再变化，可以安全重载或重启'
 })
 const visibleFiles = computed(() => {
@@ -150,10 +152,10 @@ function onDraftUpdate(value) {
   if (conflictActive.value) error.value = ''
 }
 
-async function loadStatus() {
+async function loadStatus(forceRefresh = false) {
   statusLoading.value = true
   try {
-    status.value = await props.request('/api/nginx/status')
+    status.value = await props.request(forceRefresh ? '/api/nginx/status?refresh=1' : '/api/nginx/status')
   } catch (cause) {
     error.value = cause.message
   } finally {
@@ -174,7 +176,7 @@ async function loadFiles() {
 async function refreshAll() {
   if (busy.value) return
   error.value = ''
-  await loadStatus()
+  await loadStatus(true)
   if (status.value?.enabled && status.value?.ready) await loadFiles()
 }
 
@@ -187,6 +189,21 @@ function applyLoadedFile(data, text) {
   errorLine.value = null
   conflictActive.value = false
   cacheCurrentDraft()
+}
+
+function canonicalFileTarget(path) {
+  return files.value.find(file => file.path === path)?.linkTo || path
+}
+
+// sites-enabled 软链接与 sites-available 原文件指向同一物理文件：一个入口保存后，
+// 同步另一个入口草稿条目的版本号和基准内容，避免两个入口互改时自己和自己撞 412。
+function syncRelatedDraftVersions(savedPath, saved) {
+  const target = canonicalFileTarget(savedPath)
+  for (const [otherPath, entry] of drafts) {
+    if (otherPath === savedPath || canonicalFileTarget(otherPath) !== target) continue
+    const clean = entry.original === entry.draft
+    drafts.set(otherPath, { current: saved, original: saved.content, draft: clean ? saved.content : entry.draft })
+  }
 }
 
 async function openFile(path, { force = false, quiet = false } = {}) {
@@ -229,9 +246,14 @@ async function reloadCurrentFromDisk() {
   if (!error.value) notice.value = '已从服务器重新读取最新文件内容。'
 }
 
-async function fetchLatestForConflict() {
-  const latest = await props.request(`/api/nginx/file?path=${encodeURIComponent(currentPath.value)}`)
+async function fetchServerFile(path) {
+  const latest = await props.request(`/api/nginx/file?path=${encodeURIComponent(path)}`)
   if (!latest.preview) throw new Error('服务器文件已变化，且最新版本无法预览；你的草稿仍完整保留。')
+  return latest
+}
+
+async function fetchLatestForConflict(preloaded) {
+  const latest = preloaded ?? (await fetchServerFile(currentPath.value))
   // 只更新基准内容和版本号，绝不用 latest.content 覆盖 draft（包括用户故意清空的空草稿）。
   current.value = latest
   original.value = latest.content
@@ -271,6 +293,7 @@ async function save() {
       body: JSON.stringify({ content: draft.value }),
     })
     applyLoadedFile(saved)
+    syncRelatedDraftVersions(currentPath.value, saved)
     reviewOpen.value = false
     notice.value = '配置文件已保存，尚未生效；请点击「测试配置」，通过后再重载或重启 nginx。'
     await Promise.allSettled([loadStatus(), loadFiles()])
@@ -309,15 +332,27 @@ async function saveAllDirty() {
       savedPaths.push(path)
       drafts.set(path, { current: saved, original: saved.content, draft: saved.content })
       if (path === currentPath.value) applyLoadedFile(saved)
+      syncRelatedDraftVersions(path, saved)
     }
     notice.value = `已保存 ${savedPaths.length} 个配置文件；请测试配置通过后再重载。`
     await Promise.allSettled([loadStatus(), loadFiles()])
   } catch (cause) {
     const failedPath = targets[savedPaths.length] ?? currentPath.value
     if (cause.status === 412) {
-      if (failedPath !== currentPath.value) await openFile(failedPath, { force: true, quiet: true })
       try {
-        await fetchLatestForConflict()
+        const latest = await fetchServerFile(failedPath)
+        // 只更新该文件草稿条目的基准和版本号，保留草稿本身。
+        // 不能在这里调 openFile(force)：busy='save' 会让 openFile 直接返回，且强制加载会覆盖用户草稿。
+        const entry = drafts.get(failedPath)
+        drafts.set(failedPath, { current: latest, original: latest.content, draft: entry ? entry.draft : latest.content })
+        if (failedPath === currentPath.value) {
+          await fetchLatestForConflict(latest)
+        } else {
+          // 非当前文件冲突：不切走当前视图、不弹无差异的对比框，指引用户切过去查看差异后再保存。
+          conflictActive.value = false
+          reviewOpen.value = false
+          error.value = `${failedPath} 保存冲突：服务器文件已被外部修改，你的草稿已完整保留（此前已保存 ${savedPaths.length} 个文件）。请点击左侧「${failedPath}」查看差异后重新保存。`
+        }
       } catch (inner) {
         error.value = `${failedPath}：${inner.message}`
       }
@@ -417,7 +452,7 @@ function insertSnippet(event) {
   if (!snippet || busy.value || !current.value?.preview) return
   editorRef.value?.insertText(snippet.text)
   errorLine.value = null
-  notice.value = `已插入片段「${snippet.label}」，可继续修改。`
+  notice.value = `已把片段「${snippet.label}」插入到当前行下方（按当前缩进对齐，草稿未保存），可继续移动或修改。`
 }
 
 async function openHistory() {
@@ -609,15 +644,16 @@ onBeforeUnmount(() => {
           </div>
           <div class="nginx-file-list">
             <p v-if="filesLoading" class="nginx-side-hint">正在加载…</p>
-            <p v-else-if="!files.length" class="nginx-side-hint">没有找到可管理的 .conf 文件</p>
+            <p v-else-if="!files.length" class="nginx-side-hint">没有找到可管理的配置文件</p>
             <p v-else-if="!visibleFiles.length" class="nginx-side-hint">没有匹配的文件</p>
             <template v-else>
               <button v-for="file in visibleFiles" :key="file.path" type="button" class="nginx-file-row"
-                :class="{ selected: file.path === currentPath }" :disabled="opening || Boolean(busy)" :title="file.path" @click="openFile(file.path)">
+                :class="{ selected: file.path === currentPath }" :disabled="opening || Boolean(busy)" :title="file.linkTo ? `${file.path}（软链接 → ${file.linkTo}，保存的是同一文件）` : file.path" @click="openFile(file.path)">
                 <UiIcon name="file" :size="13" />
                 <span class="nginx-file-name">{{ file.path }}</span>
                 <span v-if="isFileDirty(file.path)" class="nginx-dirty-dot" title="有未保存草稿">●</span>
                 <small v-else-if="file.main">主配置</small>
+                <small v-else-if="file.linkTo" title="软链接入口，指向另一文件条目">链接</small>
               </button>
             </template>
           </div>
@@ -678,7 +714,7 @@ onBeforeUnmount(() => {
             <span class="nginx-action-divider"></span>
             <button type="button" class="button button-secondary button-small" :disabled="Boolean(busy) || !status?.ready" @click="testConfig">{{ busy === 'test' ? '测试中…' : '测试配置' }}</button>
             <button type="button" class="button button-secondary button-small" :disabled="Boolean(busy) || !reloadable" :title="reloadHint" @click="reloadNginx">{{ busy === 'reload' ? '重载中…' : '重载' }}</button>
-            <button type="button" class="button nginx-btn-danger button-small" :disabled="Boolean(busy) || !reloadable" :title="reloadHint" @click="restartNginx">{{ busy === 'restart' ? '重启中…' : '重启' }}</button>
+            <button type="button" class="button nginx-btn-danger button-small" :disabled="Boolean(busy) || !restartable" :title="restartable ? '重启 nginx 使配置生效（会短暂中断连接）' : reloadHint" @click="restartNginx">{{ busy === 'restart' ? '重启中…' : '重启' }}</button>
           </div>
         </div>
         <div v-if="current?.preview && (!reloadable || dirtyPaths.some(p => p !== currentPath))" class="nginx-gate-hint">
@@ -735,7 +771,7 @@ onBeforeUnmount(() => {
         </div>
 
         <footer class="nginx-editor-foot">
-          <span>保存只写入文件，不会自动生效；测试通过后重载或重启才会应用。可管理范围外的 include 文件改动需手动重新测试确认。</span>
+          <span>保存只写入文件，不会自动生效；测试通过后重载或重启才会应用。支持 .conf 及 sites-available/sites-enabled（软链接写入其指向的真实文件）；目录外绝对 include 改动需手动重新测试确认。</span>
           <span v-if="conflictActive" class="nginx-dirty-hint">与服务器版本存在冲突</span>
           <span v-else-if="dirty" class="nginx-dirty-hint">当前有未保存的修改。</span>
         </footer>

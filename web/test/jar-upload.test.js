@@ -54,8 +54,9 @@ test('upload entry stays visible and explains when upload is unavailable', () =>
 test('application table has an upload JAR column right after access URL and opens the dialog in place', () => {
   const app = read('App.vue')
   assert.match(app, /<col class="column-access" \/><col class="column-jar" \/><col class="column-actions" \/>/)
-  assert.match(app, /<TableHead scope="col">访问地址<\/TableHead>\s*<TableHead scope="col">上传 JAR<\/TableHead>/)
+  assert.match(app, /<TableHead scope="col">访问地址<\/TableHead>\s*<TableHead scope="col">JAR 版本<\/TableHead>/)
   assert.match(app, /class="jar-cell"/)
+  assert.match(app, /<Button variant="outline" size="sm" class="jar-upload-btn"/)
   assert.match(app, />上传更新<\/Button>/)
   assert.match(app, />历史版本<\/Button>/)
   assert.match(app, /<JarUploadDialog v-if="authenticated && jarUploadService"/)

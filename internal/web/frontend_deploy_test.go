@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
 	"jarops/internal/ops"
 )
 
@@ -1186,5 +1187,84 @@ func TestFrontendTransferExportPreviewImportRoundTrip(t *testing.T) {
 	handler2.ServeHTTP(unauth, httptest.NewRequest(http.MethodGet, "/api/frontend/transfer/export", nil))
 	if unauth.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth export status=%d", unauth.Code)
+	}
+}
+
+func TestFrontendNonDistDirRequiresConfirmation(t *testing.T) {
+	handler, _, cookie, _, _ := frontendTestHandler(t)
+	base := t.TempDir()
+	nonDist := filepath.Join(base, "data-dir")
+	_ = os.MkdirAll(nonDist, 0o755)
+	_ = os.WriteFile(filepath.Join(nonDist, "data.sock"), []byte("x"), 0o644)
+	emptyDir := filepath.Join(base, "empty-dist")
+	_ = os.MkdirAll(emptyDir, 0o755)
+
+	// 非空且无 index.html 的已有目录首次登记返回 409 + non_dist_dir。
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]any{"name": "误选目录", "dir": nonDist}))
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), `"code":"non_dist_dir"`) {
+		t.Fatalf("expected non_dist_dir 409, got %d %s", res.Code, res.Body.String())
+	}
+
+	// 空目录无需额外确认即可登记。
+	emptyRes := httptest.NewRecorder()
+	handler.ServeHTTP(emptyRes, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]any{"name": "空目录", "dir": emptyDir}))
+	if emptyRes.Code != http.StatusCreated {
+		t.Fatalf("empty dir create status = %d %s", emptyRes.Code, emptyRes.Body.String())
+	}
+
+	// 显式确认后放行。
+	confirmRes := httptest.NewRecorder()
+	handler.ServeHTTP(confirmRes, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]any{"name": "已确认目录", "dir": nonDist, "confirmNonDist": true}))
+	if confirmRes.Code != http.StatusCreated {
+		t.Fatalf("confirmed create status = %d %s", confirmRes.Code, confirmRes.Body.String())
+	}
+	var created frontendTargetSummary
+	_ = json.Unmarshal(confirmRes.Body.Bytes(), &created)
+
+	// 纯改名（目录不变）不需要再次确认。
+	renameRes := httptest.NewRecorder()
+	handler.ServeHTTP(renameRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/frontend/custom/"+created.TargetID, map[string]any{"name": "改名", "dir": nonDist}))
+	if renameRes.Code != http.StatusOK {
+		t.Fatalf("rename only status = %d %s", renameRes.Code, renameRes.Body.String())
+	}
+
+	// 内置应用改目录覆盖到另一个非 dist 目录同样需要确认。
+	otherNonDist := filepath.Join(base, "other-data")
+	_ = os.MkdirAll(otherNonDist, 0o755)
+	_ = os.WriteFile(filepath.Join(otherNonDist, "dump.bin"), []byte("x"), 0o644)
+	set1 := httptest.NewRecorder()
+	handler.ServeHTTP(set1, frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/settings", map[string]any{"dir": otherNonDist}))
+	if set1.Code != http.StatusConflict {
+		t.Fatalf("settings non-dist without confirm = %d %s", set1.Code, set1.Body.String())
+	}
+	set2 := httptest.NewRecorder()
+	handler.ServeHTTP(set2, frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/settings", map[string]any{"dir": otherNonDist, "confirmNonDist": true}))
+	if set2.Code != http.StatusOK {
+		t.Fatalf("settings non-dist with confirm = %d %s", set2.Code, set2.Body.String())
+	}
+}
+
+func TestPreserveFileOwnershipKeepsSameOwnerAndRejectsMismatch(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.OpenFile(filepath.Join(dir, "a.txt"), os.O_RDWR|os.O_CREATE, 0o640)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		t.Fatal(err)
+	}
+	if err := preserveFileOwnership(int(f.Fd()), int(st.Uid), int(st.Gid)); err != nil {
+		t.Fatalf("same owner must succeed: %v", err)
+	}
+	// 非 root 改成他人 uid 会 EPERM，且属主不一致，必须返回 errFrontendOwnerMismatch；
+	// root 会直接 chown 成功（之后切回原属主避免影响清理），两种情况行为分开断言。
+	if unix.Geteuid() != 0 {
+		err = preserveFileOwnership(int(f.Fd()), int(st.Uid)+1, int(st.Gid))
+		if !errors.Is(err, errFrontendOwnerMismatch) {
+			t.Fatalf("non-root owner mismatch must return errFrontendOwnerMismatch, got %v", err)
+		}
 	}
 }

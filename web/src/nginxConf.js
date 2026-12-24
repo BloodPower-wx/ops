@@ -324,6 +324,23 @@ export function buildServerBlock(form) {
   return lines.join('\n') + '\n'
 }
 
+// 计算把块片段插入到指定行下方的字符替换区间：沿用该行缩进，绝不劈开当前行；空白行直接填充。
+export function blockSnippetEdit(text, lineNumber, snippet) {
+  const source = String(text ?? '')
+  const lines = source.split('\n')
+  const target = Math.min(Math.max(1, Number(lineNumber) || 1), lines.length)
+  let lineStart = 0
+  for (let i = 0; i < target - 1; i++) lineStart += lines[i].length + 1
+  const line = lines[target - 1] ?? ''
+  const lineEnd = lineStart + line.length
+  const clean = String(snippet ?? '').replace(/\s+$/, '')
+  if (!clean) return { from: lineEnd, to: lineEnd, insert: '' }
+  const indent = (/^[ \t]*/.exec(line) || [''])[0]
+  const block = clean.split('\n').map(row => (row.trim() ? indent + row : '')).join('\n')
+  if (!line.trim()) return { from: lineStart, to: lineEnd, insert: block }
+  return { from: lineEnd, to: lineEnd, insert: '\n' + block }
+}
+
 // 把生成的 server 块插入草稿：主配置插入 http 块末尾，其他文件追加到末尾。
 export function insertServerBlock(text, block, { main = false } = {}) {
   const cleanBlock = String(block ?? '').trim()

@@ -280,7 +280,7 @@ test('confirming stop stays on the application list', async () => {
 test('confirming a JAR restore submits the reviewed backup and opens the log dock instead of activity', async () => {
   const calls = []
   const pushes = []
-  const app = appState('askForJarRestore, confirmAction, pendingAction, currentPage, jobs, selectedJobId, dockOpen, dockAppIds, dockJobId', {
+  const app = appState('askForJarRestore, confirmAction, pendingAction, currentPage, jobs, selectedJobId, dockOpen, dockAppIds, dockJobId, fileDirty', {
     fetch: async (path, options) => {
       calls.push([path, options.body ? JSON.parse(options.body) : null])
       return new Response(JSON.stringify({ jobId: 'restore-1' }), {
@@ -295,6 +295,8 @@ test('confirming a JAR restore submits the reviewed backup and opens the log doc
   const sha256 = 'ab'.repeat(32)
   app.askForJarRestore({ id: 'worker', name: 'Worker' }, { path: 'lib/app.jar', backup: { sha256 } })
   assert.equal(calls.length, 0)
+  // 即使项目文件页有未保存草稿，就地弹运行现场（不跳页）也必须生效。
+  app.fileDirty.value = true
   await app.confirmAction()
   assert.deepEqual(calls[0], ['/api/services/worker/jar/restore', { path: 'lib/app.jar', sha256 }])
   assert.equal(app.pendingAction.value, null)

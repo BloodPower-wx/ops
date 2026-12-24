@@ -439,24 +439,38 @@ function defaultDirFor(target) {
   return target.appDir.replace(/\/+$/, '') + '/front/dist'
 }
 
-function closeForm() {
+const formBaseline = ref({ name: '', dir: '', choice: '' })
+
+function isFormDirty() {
+  return addDraft.value.name !== formBaseline.value.name ||
+    addDraft.value.dir !== formBaseline.value.dir ||
+    excludedChoiceId.value !== formBaseline.value.choice
+}
+
+function resetForm() {
   showAdd.value = false
   editingTarget.value = null
   addDraft.value = { name: '', dir: '' }
+  excludedChoiceId.value = ''
   addError.value = ''
+  formBaseline.value = { name: '', dir: '', choice: '' }
+}
+
+// closeForm 处理用户主动关闭：有未保存输入时先确认，避免误点遮罩/ESC 丢失内容；程序内部重置请用 resetForm。
+function closeForm() {
+  if (addBusy.value) return
+  if (isFormDirty() && !window.confirm('表单中有未保存的修改，确定关闭并放弃这些修改吗？')) return
+  resetForm()
 }
 
 function toggleAddForm() {
   if (addBusy.value) return
   if (showAdd.value) { closeForm(); return }
-  editingTarget.value = null
-  addDraft.value = { name: '', dir: '' }
-  addError.value = ''
-  showAdd.value = true
+  openAddForm()
 }
 
 function openAddForm() {
-  closeForm()
+  resetForm()
   showAdd.value = true
 }
 
@@ -465,8 +479,24 @@ function openEditForm(target) {
   editingTarget.value = target
   excludedChoiceId.value = ''
   addDraft.value = { name: target.name, dir: target.dir }
+  formBaseline.value = { name: target.name, dir: target.dir, choice: '' }
   addError.value = ''
   showAdd.value = true
+}
+
+// 非空且缺少 index.html 的已有目录触发 409 non_dist_dir 时，先让用户二次确认再带 confirmNonDist 重试一次。
+async function requestWithNonDistConfirm(send) {
+  try {
+    return await send(false)
+  } catch (cause) {
+    if (cause?.status === 409 && cause?.code === 'non_dist_dir') {
+      if (!window.confirm(`${cause.message}\n\n确定这是要发布前端的目标目录，并继续保存登记吗？`)) {
+        throw new Error('已取消保存：目标目录未确认。')
+      }
+      return await send(true)
+    }
+    throw cause
+  }
 }
 
 async function createCustomTarget() {
@@ -485,8 +515,7 @@ async function createCustomTarget() {
         body: JSON.stringify({ hidden: false }),
       })
       if (unmounted) return
-      closeForm()
-      excludedChoiceId.value = ''
+      resetForm()
       keyword.value = ''
       kindFilter.value = 'all'
       selectedId.value = choice.targetId
@@ -512,30 +541,30 @@ async function createCustomTarget() {
   addError.value = ''
   try {
     if (editing?.kind === 'custom') {
-      await props.request(`/api/frontend/custom/${encodeURIComponent(editing.targetId)}`, {
+      await requestWithNonDistConfirm(confirmNonDist => props.request(`/api/frontend/custom/${encodeURIComponent(editing.targetId)}`, {
         method: 'PUT',
-        body: JSON.stringify({ name, dir }),
-      })
+        body: JSON.stringify(confirmNonDist ? { name, dir, confirmNonDist: true } : { name, dir }),
+      }))
       if (unmounted) return
-      closeForm()
+      resetForm()
       deleteError.value = ''
       await loadTargets({ quiet: true, reportError: true })
     } else if (isServiceEdit) {
-      await props.request(`/api/services/${encodeURIComponent(editing.serviceId || editing.targetId)}/frontend/settings`, {
+      await requestWithNonDistConfirm(confirmNonDist => props.request(`/api/services/${encodeURIComponent(editing.serviceId || editing.targetId)}/frontend/settings`, {
         method: 'PUT',
-        body: JSON.stringify({ dir }),
-      })
+        body: JSON.stringify(confirmNonDist ? { dir, confirmNonDist: true } : { dir }),
+      }))
       if (unmounted) return
-      closeForm()
+      resetForm()
       deleteError.value = ''
       await loadTargets({ quiet: true, reportError: true })
     } else {
-      const created = await props.request('/api/frontend/custom', {
+      const created = await requestWithNonDistConfirm(confirmNonDist => props.request('/api/frontend/custom', {
         method: 'POST',
-        body: JSON.stringify({ name, dir }),
-      })
+        body: JSON.stringify(confirmNonDist ? { name, dir, confirmNonDist: true } : { name, dir }),
+      }))
       if (unmounted) return
-      closeForm()
+      resetForm()
       deleteError.value = ''
       keyword.value = ''
       kindFilter.value = 'all'
@@ -559,7 +588,7 @@ async function deleteCustomTarget(target = selectedTarget.value) {
   try {
     await props.request(`/api/frontend/custom/${encodeURIComponent(target.targetId)}`, { method: 'DELETE' })
     if (unmounted) return
-    if (editingTarget.value?.targetId === target.targetId) closeForm()
+    if (editingTarget.value?.targetId === target.targetId) resetForm()
     if (selectedId.value === target.targetId) {
       selectedId.value = ''
       resetUpload()
@@ -585,7 +614,7 @@ async function removeServiceFromList(target) {
       body: JSON.stringify({ hidden: true }),
     })
     if (unmounted) return
-    if (editingTarget.value?.targetId === target.targetId) closeForm()
+    if (editingTarget.value?.targetId === target.targetId) resetForm()
     if (selectedId.value === target.targetId) {
       selectedId.value = ''
       resetUpload()

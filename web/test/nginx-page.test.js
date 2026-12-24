@@ -12,7 +12,7 @@ function loadPage(request) {
   const mounted = []
   const emitted = []
   const confirmations = []
-  const state = runInNewContext(`${setup}\n;({ status, files, currentPath, current, original, draft, error, notice, errorLine, busy, reloadable, reloadHint, lastTest, outline, crumbs, wizard, wizardTarget, wizardError, wizardBlock, dirty, dirtyPaths, hasUnsaved, reviewOpen, conflictActive, diffStats, historyOpen, backups, historyPreview, openFile, save, saveAllDirty, discardDraftToOriginal, testConfig, reloadNginx, formatDraft, jumpToError, openWizard, applyWizard, openHistory, previewBackup, loadBackupToDraft })`, {
+  const state = runInNewContext(`${setup}\n;({ status, files, currentPath, current, original, draft, error, notice, errorLine, busy, reloadable, restartable, reloadHint, lastTest, outline, crumbs, wizard, wizardTarget, wizardError, wizardBlock, dirty, dirtyPaths, hasUnsaved, reviewOpen, conflictActive, diffStats, historyOpen, backups, historyPreview, openFile, save, saveAllDirty, discardDraftToOriginal, testConfig, reloadNginx, formatDraft, jumpToError, openWizard, applyWizard, openHistory, previewBackup, loadBackupToDraft, refreshAll })`, {
     ref, computed, reactive, watch, nextTick, diffLines,
     NGINX_SNIPPETS, breadcrumbAt, buildServerBlock, formatNginx, insertServerBlock, parseOutline,
     defineProps: () => ({ request }),
@@ -46,7 +46,7 @@ function createFakeServer(initialContents, { testResult = { passed: true, at: '2
     const method = options.method ?? 'GET'
     const parsedBody = options.body ? JSON.parse(options.body) : undefined
     calls.push({ method, path, headers: options.headers, body: parsedBody })
-    if (path === '/api/nginx/status') {
+    if (path === '/api/nginx/status' || path === '/api/nginx/status?refresh=1') {
       return {
         enabled: true, ready: true, version: '1.25.3', bin: '/usr/sbin/nginx', binSource: 'path',
         conf: '/etc/nginx/nginx.conf', confSource: 'auto', confDir: '/etc/nginx', writable: true,
@@ -247,4 +247,110 @@ test('nginx page is lazy-loaded from App.vue to keep CodeMirror out of the initi
   assert.match(app, /const NginxPage = defineAsyncComponent\(\(\) => import\('\.\/NginxPage\.vue'\)\)/)
   assert.doesNotMatch(app, /^import NginxPage from/m)
   assert.match(app, /<NginxPage v-else-if="currentPage === 'nginx'" :request="request" @dirty-change="fileDirty = \$event" \/>/)
+})
+
+test('saveAllDirty on non-current file 412 keeps both drafts, stays on current file and recovers cleanly', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+
+  await page.openFile('conf.d/app.conf')
+  await page.openFile('nginx.conf')
+  const myDraft = mainConf.replace('http {', 'http {\n    # my precious nginx edit')
+  page.draft.value = myDraft
+  await page.openFile('conf.d/app.conf')
+  page.draft.value = siteConf.replace('listen 80;', 'listen 9999;')
+
+  const external = mainConf + '# external admin edit\n'
+  api.externalEdit('nginx.conf', external)
+
+  await page.saveAllDirty()
+
+  assert.equal(page.currentPath.value, 'conf.d/app.conf', 'must not switch away from current file')
+  assert.equal(page.reviewOpen.value, false, 'must not open an empty diff modal for the wrong file')
+  assert.equal(page.conflictActive.value, false)
+  assert.match(page.error.value, /nginx\.conf/)
+  assert.match(page.error.value, /草稿已完整保留/)
+  assert.match(api.contents['conf.d/app.conf'], /9999/)
+  assert.equal(api.contents['nginx.conf'], external, 'conflicting file on server must not be overwritten')
+
+  await page.openFile('nginx.conf')
+  assert.equal(page.draft.value, myDraft, 'conflicting draft must survive')
+  assert.equal(page.original.value, external, 'baseline must advance to server latest')
+  assert.equal(page.dirty.value, true)
+  assert.equal(page.reviewOpen.value, false)
+
+  // 草稿已对齐最新版本号，直接对比后保存即可生效，不再陷入 412 循环。
+  await page.save()
+  assert.equal(page.error.value, '')
+  assert.equal(api.contents['nginx.conf'], myDraft)
+  assert.equal(page.dirty.value, false)
+})
+
+test('saveAllDirty on current file 412 opens diff against latest with draft intact', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  await page.openFile('nginx.conf')
+  page.draft.value = mainConf.replace('http {', 'http {\n    # mine')
+  const external = mainConf + '# external\n'
+  api.externalEdit('nginx.conf', external)
+
+  await page.saveAllDirty()
+  assert.equal(page.reviewOpen.value, true)
+  assert.equal(page.conflictActive.value, true)
+  assert.equal(page.draft.value, mainConf.replace('http {', 'http {\n    # mine'))
+  assert.equal(page.original.value, external)
+})
+
+test('nginx reload disabled while stopped but restart allowed, and refreshAll forces env re-detect', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  await page.testConfig()
+  assert.equal(page.reloadable.value, true)
+  assert.equal(page.restartable.value, true)
+
+  page.status.value = { ...page.status.value, running: false }
+  assert.equal(page.reloadable.value, false)
+  assert.equal(page.restartable.value, true)
+  assert.match(page.reloadHint.value, /当前未运行/)
+
+  await page.refreshAll()
+  assert.ok(api.calls.some(call => call.path === '/api/nginx/status?refresh=1'))
+})
+
+test('saving via real file syncs cached symlink entry version so it never self-conflicts', async () => {
+  const siteConf = 'server {\n    listen 80;\n}\n'
+  const contents = { 'sites-available/default': siteConf, 'sites-enabled/default': siteConf }
+  const versions = { 'sites-available/default': 'v1', 'sites-enabled/default': 'v1' }
+  const request = async (path, options = {}) => {
+    if (path === '/api/nginx/status') return { enabled: true, ready: true, lastTest: null }
+    if (path === '/api/nginx/files') return { files: [
+      { path: 'sites-available/default', main: false },
+      { path: 'sites-enabled/default', main: false, linkTo: 'sites-available/default' },
+    ] }
+    const rel = decodeURIComponent(path.split('path=')[1])
+    if (options.method === 'PUT') {
+      const body = JSON.parse(options.body)
+      contents['sites-available/default'] = body.content
+      versions['sites-available/default'] = 'v2'
+      return { path: rel, content: body.content, version: 'v2', preview: true, main: false }
+    }
+    return { path: rel, content: contents['sites-available/default'], version: versions['sites-available/default'], preview: true, main: false }
+  }
+  const page = loadPage(request)
+  await page.mount()
+
+  // 先缓存软链接入口（旧基准 v1），再通过真实文件入口修改并保存。
+  await page.openFile('sites-enabled/default')
+  await page.openFile('sites-available/default')
+  page.draft.value = siteConf.replace('80', '8080')
+  await page.save()
+  assert.equal(page.dirtyPaths.value.length, 0)
+
+  // 切回软链接入口应直接看到新内容且无残留假冲突。
+  await page.openFile('sites-enabled/default')
+  assert.match(page.draft.value, /listen 8080;/)
+  assert.equal(page.dirty.value, false)
 })

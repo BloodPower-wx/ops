@@ -435,8 +435,9 @@ func (b *stagedJarBackup) archiveVersions(ctx context.Context, root, path string
 				}
 				saved, metaErr := readJarBackupSaved(int(src.Fd()))
 				if metaErr != nil {
+					// 单个历史版本元数据损坏不应阻塞后续上传/还原；跳过该条目。
 					_ = src.Close()
-					return metaErr
+					continue
 				}
 				metaFile, _, _ := openPrivateBackupFile(int(src.Fd()), jarBackupMetadata)
 				var meta jarBackupRecord

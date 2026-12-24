@@ -1412,6 +1412,28 @@ func browseFrontendFiles(w http.ResponseWriter, r *http.Request, target frontend
 	writeJSON(w, http.StatusOK, map[string]any{"type": "file", "size": stat.Size, "modified": modified, "preview": true, "content": string(data), "version": hex.EncodeToString(digest[:])})
 }
 
+var errFrontendOwnerMismatch = errors.New("无法保留原文件属主和属组")
+
+// preserveFileOwnership 尝试把临时文件属主/属组设为原文件的值；非 root chown EPERM 时核对真实属主，
+// 不一致则返回 errFrontendOwnerMismatch（在 rename 前中止，避免静默把属主改成面板账号）。
+func preserveFileOwnership(fd, uid, gid int) error {
+	chownErr := unix.Fchown(fd, uid, gid)
+	if chownErr == nil {
+		return nil
+	}
+	if !errors.Is(chownErr, unix.EPERM) && !errors.Is(chownErr, unix.EINVAL) {
+		return chownErr
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if int(st.Uid) != uid || int(st.Gid) != gid {
+		return fmt.Errorf("%w（%d:%d）", errFrontendOwnerMismatch, uid, gid)
+	}
+	return nil
+}
+
 // saveFrontendFile 直接原子覆盖已有文本文件（按需求不生成历史备份），用 If-Match 防止覆盖外部修改。
 func (h *handler) saveFrontendFile(w http.ResponseWriter, r *http.Request, target frontendDeployTarget) {
 	if !h.frontendMu.TryLock() {
@@ -1500,18 +1522,12 @@ func (h *handler) saveFrontendFile(w http.ResponseWriter, r *http.Request, targe
 	}
 	tempName := filepath.Base(temp.Name())
 	defer unix.Unlinkat(parentFD, tempName, 0)
-	// 继承原文件的属主与权限，避免 nginx 因权限变化读不到新文件。
+	// 继承原文件的属主与权限，避免 nginx 因属主/权限变化读不到新文件。
 	uid := int(stat.Uid)
 	gid := int(stat.Gid)
 	mode := uint32(stat.Mode & 0o7777)
 
-	// 仅 root 尝试继承属主/属组（非 root chown 给其他账号会 EPERM，但目录可写时 rename 本可成功）；
-	// 权限位先保持 0600 直到写完并 Sync，在 rename 前最后一刻再放开，避免 nginx 读到未写完的临时文件。
-	if unix.Geteuid() == 0 {
-		if chownErr := unix.Fchown(int(temp.Fd()), uid, gid); chownErr != nil && !errors.Is(chownErr, unix.EPERM) && !errors.Is(chownErr, unix.EINVAL) {
-			err = chownErr
-		}
-	}
+	err = preserveFileOwnership(int(temp.Fd()), uid, gid)
 	if err == nil {
 		_, err = temp.Write(data)
 	}
@@ -1531,7 +1547,9 @@ func (h *handler) saveFrontendFile(w http.ResponseWriter, r *http.Request, targe
 		err = unix.Fsync(parentFD)
 	}
 	if err != nil {
-		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
+		if errors.Is(err, errFrontendOwnerMismatch) {
+			writeError(w, http.StatusForbidden, err.Error()+"，为避免静默修改文件属主已中止保存，请用原文件属主账号运行面板或以 root 运行")
+		} else if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
 			writeError(w, http.StatusForbidden, "没有写入权限，请检查面板运行账号对该目录的写权限")
 		} else {
 			writeError(w, http.StatusInternalServerError, "保存文件失败，请检查磁盘空间与目录权限")

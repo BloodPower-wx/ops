@@ -28,6 +28,10 @@ func writeNginxError(w http.ResponseWriter, err error) {
 }
 
 func (h *handler) nginxStatus(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("refresh") == "1" {
+		writeJSON(w, http.StatusOK, h.nginx.Refresh())
+		return
+	}
 	writeJSON(w, http.StatusOK, h.nginx.Status())
 }
 

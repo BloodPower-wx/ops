@@ -6,6 +6,7 @@ import { Compartment, EditorState, Prec, StateEffect, StateField } from '@codemi
 import { HighlightStyle, StreamLanguage, syntaxHighlighting, foldAll, unfoldAll } from '@codemirror/language'
 import { nginx } from '@codemirror/legacy-modes/mode/nginx'
 import { tags } from '@lezer/highlight'
+import { blockSnippetEdit } from './nginxConf.js'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -137,13 +138,18 @@ function goToLine(line, { focus = true } = {}) {
   if (focus) view.focus()
 }
 
+// insertText 作为块片段插入到光标所在行的下方并沿用该行缩进，避免从行中间劈开指令。
 function insertText(text) {
   if (!view || props.readonly) return
-  const { from, to } = view.state.selection.main
+  const { head } = view.state.selection.main
+  const lineNumber = view.state.doc.lineAt(head).number
+  const { from, to, insert } = blockSnippetEdit(view.state.doc.toString(), lineNumber, text)
+  if (!insert) return
+  const anchor = from + insert.length
   view.dispatch({
-    changes: { from, to, insert: text },
-    selection: { anchor: from + text.length },
-    effects: EditorView.scrollIntoView(from + text.length, { y: 'center' }),
+    changes: { from, to, insert },
+    selection: { anchor },
+    effects: EditorView.scrollIntoView(anchor, { y: 'center' }),
   })
   view.focus()
 }

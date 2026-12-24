@@ -112,7 +112,8 @@ function reloadCurrent() {
 }
 
 function resetDraft() {
-  if (saving.value) return
+  if (saving.value || busy.value) return
+  if (dirty.value && !window.confirm('放弃当前未保存的修改，恢复到服务器上的内容？')) return
   draft.value = original.value
 }
 

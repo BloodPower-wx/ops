@@ -131,6 +131,8 @@ type NginxFileEntry struct {
 	Size     int64  `json:"size"`
 	Modified string `json:"modified"`
 	Main     bool   `json:"main"`
+	// LinkTo 非空表示该项是软链接，保存会写入其指向的真实配置相对路径（两者共享同一物理文件）。
+	LinkTo string `json:"linkTo,omitempty"`
 }
 
 // NginxFileContent 是单个配置文件的读取结果。
@@ -224,6 +226,17 @@ func (m *NginxManager) Enabled() bool {
 	return m != nil && m.cfg.Enabled
 }
 
+// Refresh 清除环境探测缓存后重新探测二进制、主配置与重启方式（保留最近测试结果）。
+func (m *NginxManager) Refresh() NginxStatus {
+	if m == nil {
+		return NginxStatus{}
+	}
+	m.mu.Lock()
+	m.detection = nil
+	m.mu.Unlock()
+	return m.Status()
+}
+
 var nginxVersionPattern = regexp.MustCompile(`nginx/([0-9][0-9A-Za-z.\-]*)`)
 var nginxConfPathPattern = regexp.MustCompile(`--conf-path=(\S+)`)
 var nginxPrefixPattern = regexp.MustCompile(`--prefix=(\S+)`)
@@ -255,9 +268,9 @@ func isDir(path string) bool {
 }
 
 // detectLocked 解析 nginx 可执行文件、主配置、重启方式和运行状态。
-// 结果缓存到 m.detection，配置在进程生命周期内不变。
+// 就绪结果缓存到 m.detection（Refresh 可强制重探）；未就绪结果不缓存，便于环境就绪后自动恢复。
 func (m *NginxManager) detectLocked() *nginxDetection {
-	if m.detection != nil {
+	if m.detection != nil && m.detection.ready {
 		return m.detection
 	}
 	det := &nginxDetection{}
@@ -476,7 +489,33 @@ func nginxHiddenName(name string) bool {
 	return strings.HasPrefix(name, ".")
 }
 
-// managedFilesLocked 列出主配置目录下可管理的 .conf 文件（含主配置本身）。
+func pathWithinDir(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// managedNginxNameAllowed 判断相对路径是否属于可编辑的配置：
+// .conf 文件、主配置本身，以及 Debian/Ubuntu 常见的 sites-available / sites-enabled 条目。
+func managedNginxNameAllowed(rel string, resolvedFull string, det *nginxDetection) bool {
+	parts := strings.Split(rel, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
+			return false
+		}
+	}
+	if strings.EqualFold(filepath.Ext(rel), ".conf") || resolvedFull == det.conf {
+		return true
+	}
+	if parts[0] == "sites-available" && len(parts) >= 2 {
+		return true
+	}
+	if parts[0] == "sites-enabled" && len(parts) == 2 {
+		return true
+	}
+	return false
+}
+
+// managedFilesLocked 列出主配置目录下可管理的配置文件（含 sites-available/sites-enabled 与内部软链接）。
 func (m *NginxManager) managedFilesLocked(det *nginxDetection) []NginxFileEntry {
 	entries := make([]NginxFileEntry, 0, 8)
 	_ = filepath.WalkDir(det.confDir, func(path string, entry fs.DirEntry, err error) error {
@@ -490,35 +529,37 @@ func (m *NginxManager) managedFilesLocked(det *nginxDetection) []NginxFileEntry 
 			}
 			return nil
 		}
-		if entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
 		if entry.IsDir() {
 			return nil
 		}
-		if !entry.Type().IsRegular() {
-			return nil
-		}
 		clean := filepath.Clean(path)
-		if strings.ToLower(filepath.Ext(clean)) != ".conf" && clean != det.conf {
-			return nil
-		}
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			return nil
-		}
 		rel, relErr := filepath.Rel(det.confDir, clean)
-		if relErr != nil || strings.HasPrefix(rel, "..") {
+		if relErr != nil {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		entries = append(entries, NginxFileEntry{
+		// 复用统一的路径解析规则：软链接只放行解析后仍位于 confDir 内的目标，且返回真实目标路径。
+		resolvedFull, resolveErr := resolveManagedLocked(det, rel)
+		if resolveErr != nil {
+			return nil
+		}
+		info, infoErr := os.Stat(resolvedFull)
+		if infoErr != nil {
+			return nil
+		}
+		entryOut := NginxFileEntry{
 			Path:     rel,
 			Name:     name,
 			Size:     info.Size(),
 			Modified: info.ModTime().UTC().Format("2006-01-02T15:04:05Z"),
-			Main:     clean == det.conf,
-		})
+			Main:     resolvedFull == det.conf,
+		}
+		if targetRel, targetErr := filepath.Rel(det.confDir, resolvedFull); targetErr == nil {
+			if canonical := filepath.ToSlash(targetRel); canonical != rel {
+				entryOut.LinkTo = canonical
+			}
+		}
+		entries = append(entries, entryOut)
 		return nil
 	})
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
@@ -577,7 +618,8 @@ func (m *NginxManager) fingerprintLocked(det *nginxDetection) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// resolveManagedLocked 把相对路径解析为 confDir 下的真实文件，逐级拒绝符号链接和越界。
+// resolveManagedLocked 把相对路径解析为 confDir 内的真实文件路径并返回（跟随内部软链接）。
+// 越界软链接、隐藏路径、目录逃逸一律拒绝；返回真实目标可确保原子 rename 不会替换掉软链接本身。
 func resolveManagedLocked(det *nginxDetection, rel string) (string, error) {
 	if rel == "" || strings.ContainsRune(rel, 0) || strings.Contains(rel, "\\") || strings.HasPrefix(rel, "/") {
 		return "", ErrNginxPath
@@ -596,7 +638,15 @@ func resolveManagedLocked(det *nginxDetection, rel string) (string, error) {
 			return "", ErrNginxPath
 		}
 		if stat.Mode()&os.ModeSymlink != 0 {
-			return "", ErrNginxPath
+			resolved, evalErr := filepath.EvalSymlinks(current)
+			if evalErr != nil || !pathWithinDir(det.confDir, resolved) {
+				return "", ErrNginxPath
+			}
+			current = resolved
+			stat, err = os.Stat(current)
+			if err != nil {
+				return "", ErrNginxPath
+			}
 		}
 		if index < len(parts)-1 {
 			if !stat.IsDir() {
@@ -609,7 +659,7 @@ func resolveManagedLocked(det *nginxDetection, rel string) (string, error) {
 		}
 	}
 	full := filepath.Clean(current)
-	if strings.ToLower(filepath.Ext(full)) != ".conf" && full != det.conf {
+	if !pathWithinDir(det.confDir, full) || !managedNginxNameAllowed(rel, full, det) {
 		return "", ErrNginxPath
 	}
 	return full, nil
@@ -763,7 +813,7 @@ func (m *NginxManager) writeManagedLocked(det *nginxDetection, rel, full string,
 	if hex.EncodeToString(sum[:]) != version {
 		return ErrNginxChanged
 	}
-	if err := m.backupLocked(det, rel, current); err != nil {
+	if err := m.backupLocked(det, full, current); err != nil {
 		return fmt.Errorf("备份当前配置失败：%w", err)
 	}
 	var uid, gid = -1, -1
@@ -847,19 +897,20 @@ func (m *NginxManager) backupRootLocked() (string, error) {
 	return m.backupDir, nil
 }
 
-func (m *NginxManager) backupDirForLocked(det *nginxDetection, rel string) (string, error) {
+// backupDirForLocked 按解析后的真实文件路径归档历史，sites-enabled 软链接与 sites-available 原文件共享历史。
+func (m *NginxManager) backupDirForLocked(det *nginxDetection, full string) (string, error) {
 	root, err := m.backupRootLocked()
 	if err != nil {
 		return "", err
 	}
-	key := sha256.Sum256([]byte(det.confDir + "\x00" + rel))
+	key := sha256.Sum256([]byte(det.confDir + "\x00" + full))
 	return filepath.Join(root, hex.EncodeToString(key[:])), nil
 }
 
 var nginxBackupIDPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}\.[0-9]{9}(?:-[0-9]+)?$`)
 
-func (m *NginxManager) backupLocked(det *nginxDetection, rel string, current []byte) error {
-	dir, err := m.backupDirForLocked(det, rel)
+func (m *NginxManager) backupLocked(det *nginxDetection, full string, current []byte) error {
+	dir, err := m.backupDirForLocked(det, full)
 	if err != nil {
 		return err
 	}
@@ -925,10 +976,11 @@ func (m *NginxManager) History(rel string) ([]NginxBackup, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = resolveManagedLocked(det, rel); err != nil {
+	full, err := resolveManagedLocked(det, rel)
+	if err != nil {
 		return nil, err
 	}
-	dir, err := m.backupDirForLocked(det, rel)
+	dir, err := m.backupDirForLocked(det, full)
 	if err != nil {
 		return nil, err
 	}
@@ -962,7 +1014,11 @@ func (m *NginxManager) readBackupLocked(det *nginxDetection, rel, id string) ([]
 	if !nginxBackupIDPattern.MatchString(id) {
 		return nil, ErrNginxPath
 	}
-	dir, err := m.backupDirForLocked(det, rel)
+	targetPath, err := resolveManagedLocked(det, rel)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := m.backupDirForLocked(det, targetPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1040,18 +1096,9 @@ func parseNginxTestErrors(output string, det *nginxDetection) []NginxTestError {
 				item.Line = number
 			}
 			if det != nil {
-				if rel, err := filepath.Rel(det.confDir, item.File); err == nil {
+				if rel, relErr := filepath.Rel(det.confDir, item.File); relErr == nil {
 					rel = filepath.ToSlash(rel)
-					parts := strings.Split(rel, "/")
-					hidden := false
-					for _, part := range parts {
-						if part == "" || strings.HasPrefix(part, ".") {
-							hidden = true
-							break
-						}
-					}
-					if !hidden && rel != "." && !strings.HasPrefix(rel, "..") &&
-						(strings.ToLower(filepath.Ext(rel)) == ".conf" || item.File == det.conf) {
+					if _, resolveErr := resolveManagedLocked(det, rel); resolveErr == nil {
 						item.Path = rel
 						item.Managed = true
 					}
