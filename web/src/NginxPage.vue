@@ -870,7 +870,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="outline.length > 5" class="nginx-outline-scope" role="group" aria-label="大纲显示范围">
             <button type="button" :class="{ on: outlineScope === 'all' }" @click="outlineScope = 'all'">全部块</button>
-            <button type="button" :class="{ on: outlineScope === 'sites' }" @click="outlineScope = 'sites'">只看 server / upstream</button>
+            <button type="button" :class="{ on: outlineScope === 'sites' }" title="只显示 server 和 upstream 块，隐藏嵌套的 location" @click="outlineScope = 'sites'">仅 server / 上游</button>
           </div>
           <div v-if="outline.length > 5" class="nginx-file-search">
             <input v-model="outlineQuery" type="search" placeholder="筛选块：如 /api、server…" aria-label="筛选结构大纲">
@@ -1193,9 +1193,9 @@ onBeforeUnmount(() => {
 .nginx-layout { display: grid; grid-template-columns: 272px minmax(0, 1fr); flex: 1 1 auto; min-height: 0; height: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--card-shadow); overflow: hidden; }
 .nginx-side { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--soft); }
 .nginx-side-section { display: flex; flex-direction: column; min-height: 0; }
-/* 文件区按内容自适应高度（最多 38%），不再固定占 44% 留出大片空白；结构大纲紧随其后占据剩余空间。 */
-.nginx-files-section { flex: 0 1 auto; max-height: 38%; border-bottom: 1px solid var(--line); }
-.nginx-outline-section { flex: 1 1 auto; min-height: 0; }
+/* 文件区按内容自然高度排列且不参与压缩（列表自身限高内部滚动），保证任何视口下都不会溢出压到大纲。 */
+.nginx-files-section { flex: 0 0 auto; overflow: hidden; border-bottom: 1px solid var(--line); }
+.nginx-outline-section { flex: 1 1 auto; min-height: 120px; overflow: hidden; }
 .nginx-side-title { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 12px 6px; color: var(--secondary); font-size: 12px; font-weight: 600; }
 .nginx-side-title small { color: var(--muted); font-weight: 400; }
 .nginx-side-hint-inline { font-size: 11px; }
@@ -1210,12 +1210,12 @@ onBeforeUnmount(() => {
 .nginx-search-hit code { font-size: 11px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nginx-search-hit span { font-size: 11px; color: var(--secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nginx-outline-scope { flex: 0 0 auto; display: flex; gap: 4px; padding: 0 10px 4px; }
-.nginx-outline-scope button { flex: 1; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--muted); font-size: 11px; padding: 2px 6px; cursor: pointer; }
+.nginx-outline-scope button { flex: 1 1 0; min-width: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--muted); font-size: 11px; padding: 3px 6px; line-height: 1.3; white-space: nowrap; cursor: pointer; }
 .nginx-outline-scope button.on { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .nginx-file-search { flex: 0 0 auto; padding: 2px 10px 6px; }
 .nginx-file-search input { width: 100%; min-height: 28px; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 12px; box-sizing: border-box; }
 .nginx-side-hint { margin: 2px 8px 8px; color: var(--muted); font-size: 12px; }
-.nginx-file-list { flex: 0 1 auto; min-height: 0; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 2px; padding: 2px 8px 8px; }
+.nginx-file-list { flex: 0 0 auto; min-height: 0; max-height: 164px; overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 2px; padding: 2px 8px 8px; }
 .nginx-file-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); text-align: left; font-size: 12px; }
 .nginx-file-row:hover:not(:disabled) { background: var(--hover); }
 .nginx-file-row.selected { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -1335,7 +1335,7 @@ onBeforeUnmount(() => {
 @media (max-width: 900px) {
   .nginx-page { height: auto; min-height: 0; overflow: visible; }
   .nginx-layout { grid-template-columns: minmax(0, 1fr); height: auto; flex: none; }
-  .nginx-side { border-right: 0; border-bottom: 1px solid var(--line); max-height: 340px; }
+  .nginx-side { border-right: 0; border-bottom: 1px solid var(--line); max-height: 380px; }
   .nginx-editor-body { height: 440px; flex: none; }
   .nginx-history-layout { grid-template-columns: minmax(0, 1fr); }
   .nginx-wizard-form { grid-template-columns: minmax(0, 1fr); }
