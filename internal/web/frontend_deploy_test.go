@@ -3,6 +3,7 @@ package web
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -764,5 +765,135 @@ func TestFrontendCustomFilesBrowseAndSave(t *testing.T) {
 	entries, _ := os.ReadDir(siteRoot)
 	if len(entries) != 1 || entries[0].Name() != "dist" {
 		t.Fatalf("custom file save must not create backups: %#v", entries)
+	}
+}
+
+func TestPruneFrontendBackupsProtectsMultipleOutOfOrderNames(t *testing.T) {
+	parent := t.TempDir()
+	for i := 1; i <= 25; i++ {
+		name := fmt.Sprintf("dist202612240000%02d", i)
+		if err := os.Mkdir(filepath.Join(parent, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate an old-clock or clock-rolled-back backup name that sorts far outside the newest 20.
+	protectOld := "dist20200101000000"
+	protectOldestOfMonth := "dist20261224000001"
+	os.Mkdir(filepath.Join(parent, protectOld), 0o755)
+	os.Mkdir(filepath.Join(parent, "not-a-backup.txt"), 0o644)
+
+	pruned, err := pruneFrontendBackups(parent, "dist", 20, protectOld, protectOldestOfMonth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 6 {
+		t.Fatalf("pruned = %d, want 6", pruned)
+	}
+	if _, err := os.Stat(filepath.Join(parent, protectOld)); err != nil {
+		t.Fatalf("protected old source backup must survive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(parent, protectOldestOfMonth)); err != nil {
+		t.Fatalf("protected out-of-order new backup must survive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(parent, "not-a-backup.txt")); err != nil {
+		t.Fatalf("unrelated file must not be removed: %v", err)
+	}
+	entries, _ := os.ReadDir(parent)
+	backupsCount := 0
+	for _, entry := range entries {
+		if isFrontendBackupName("dist", entry.Name()) {
+			backupsCount++
+		}
+	}
+	if backupsCount != 20 {
+		t.Fatalf("remaining backups = %d, want 20", backupsCount)
+	}
+}
+
+func TestFrontendRestoreDoesNotCreateMissingFrontDir(t *testing.T) {
+	handler, _, cookie, appDir, frontDir := frontendTestHandler(t)
+	if err := os.RemoveAll(frontDir); err != nil {
+		t.Fatal(err)
+	}
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/services/app/frontend/restore", map[string]string{"backup": "dist20260101000000"}))
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("restore status = %d, want 404: %s", res.Code, res.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(appDir, "front")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restore must not create missing front dir: err=%v", err)
+	}
+}
+
+func TestCopyFrontendTreeSeparatesDirAndFileBudget(t *testing.T) {
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "src")
+	os.MkdirAll(filepath.Join(srcDir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(srcDir, "sub", "a.txt"), []byte("abc"), 0o644)
+	src, _, err := openAppDir(srcDir, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	runCopy := func(b *frontendCopyBudget) error {
+		dst, _, err := openAppDir(t.TempDir(), ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dst.Close()
+		return copyFrontendTree(context.Background(), src, dst, b)
+	}
+	dirLimitBudget := &frontendCopyBudget{dirs: maxFrontendZipEntries, available: 1 << 30, buf: make([]byte, 1024)}
+	if err := runCopy(dirLimitBudget); err == nil || !strings.Contains(err.Error(), "目录数量超过") {
+		t.Fatalf("expected directory count limit error, got %v", err)
+	}
+
+	fileLimitBudget := &frontendCopyBudget{files: maxFrontendZipEntries, available: 1 << 30, buf: make([]byte, 1024)}
+	if err := runCopy(fileLimitBudget); err == nil || !strings.Contains(err.Error(), "文件数量超过") {
+		t.Fatalf("expected file count limit error, got %v", err)
+	}
+}
+
+func TestFrontendCustomTargetRecheckedUnderFrontendLock(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "inventory.db")
+	repo, err := ops.OpenRepository(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	siteDir := filepath.Join(t.TempDir(), "dist")
+	os.MkdirAll(siteDir, 0o755)
+	os.WriteFile(filepath.Join(siteDir, "index.html"), []byte("keep-me"), 0o644)
+	created, err := repo.CreateFrontendTarget(ops.FrontendTargetInput{Name: "竞态测试", Dir: siteDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate resolve-then-race: caller captured target before deleteCustomFrontend removed the row.
+	staleTarget := frontendDeployTarget{Kind: "custom", CustomID: created.ID, Dir: created.Dir}
+	if err := repo.DeleteFrontendTarget(created.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &handler{repository: repo}
+	// Holding frontendMu must not cause lock-order deadlock when re-checking DB registration.
+	h.frontendMu.Lock()
+	status, _ := h.ensureFrontendTargetRegistered(staleTarget)
+	h.frontendMu.Unlock()
+	if status != http.StatusNotFound {
+		t.Fatalf("stale custom target status = %d, want 404", status)
+	}
+
+	// Full save and restore paths must refuse to write after re-check under the lock.
+	saveReq := frontendJSONRequest(t, nil, http.MethodPut, "/files?path=index.html", map[string]string{"content": "overwrite"})
+	saveReq.Header.Set("If-Match", "any")
+	saveRes := httptest.NewRecorder()
+	h.saveFrontendFile(saveRes, saveReq, staleTarget)
+	if saveRes.Code != http.StatusNotFound {
+		t.Fatalf("stale save status = %d, want 404: %s", saveRes.Code, saveRes.Body.String())
+	}
+
+	if got, _ := os.ReadFile(filepath.Join(siteDir, "index.html")); string(got) != "keep-me" {
+		t.Fatalf("deleted custom target file was modified: %q", got)
 	}
 }

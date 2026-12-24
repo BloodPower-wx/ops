@@ -342,14 +342,19 @@ func (h *handler) saveFile(w http.ResponseWriter, r *http.Request) {
 		}
 		defer unix.Unlinkat(parentFD, tempName, 0)
 		temp := os.NewFile(uintptr(tempFD), tempName)
-		if err = unix.Fchown(tempFD, int(info.Uid), int(info.Gid)); err == nil {
-			err = unix.Fchmod(tempFD, uint32(info.Mode&07777))
+		// 非 root 不能 chown 给其他账号（EPERM），不应因此中断本可通过目录写权限完成的替换；
+		// 权限位保持 0600 直到写完并 Sync，在提交替换前再恢复。
+		if chownErr := unix.Fchown(tempFD, int(info.Uid), int(info.Gid)); chownErr != nil && !errors.Is(chownErr, unix.EPERM) && !errors.Is(chownErr, unix.EINVAL) {
+			err = chownErr
 		}
 		if err == nil {
 			_, err = temp.Write(data)
 		}
 		if err == nil {
 			err = temp.Sync()
+		}
+		if err == nil {
+			err = unix.Fchmod(tempFD, uint32(info.Mode&07777))
 		}
 		if closeErr := temp.Close(); err == nil {
 			err = closeErr

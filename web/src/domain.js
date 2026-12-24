@@ -214,7 +214,7 @@ export function logsPathForServices(ids) {
 export function formatBytes(bytes) {
   const value = Number(bytes)
   if (!Number.isFinite(value) || value <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   let size = value
   let unit = 0
   while (size >= 1024 && unit < units.length - 1) {

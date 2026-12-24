@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import FrontendFilesDialog from './FrontendFilesDialog.vue'
+import { formatBytes } from './domain.js'
 
 const props = defineProps({ request: { type: Function, required: true } })
 const emit = defineEmits(['uploading-change', 'unauthorized'])
@@ -69,14 +70,6 @@ const filteredTargets = computed(() => {
       .filter(Boolean).some(value => String(value).toLowerCase().includes(query))
   })
 })
-
-function formatBytes(value) {
-  const bytes = Number(value) || 0
-  if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(1)} GiB`
-  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MiB`
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`
-  return `${bytes} 字节`
-}
 
 function formatDate(value) {
   if (!value) return '—'

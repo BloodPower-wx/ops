@@ -4,6 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { computed, nextTick, reactive, ref, shallowRef } from 'vue'
 import { flattenTree } from '../src/fileTree.js'
+import { formatBytes } from '../src/domain.js'
 
 const read = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 const flush = () => new Promise(resolve => setTimeout(resolve, 10))
@@ -54,7 +55,7 @@ function deployPage({ onUpload, request, confirm } = {}) {
     refreshAll, selectTarget, goUpload, clearFilters, formatBytes, createCustomTarget, deleteCustomTarget,
     restoreBusy, restoreName, restoreError, restoreResult, restoreBackup, filesTarget, openFiles, onFrontendFileSaved,
   })`, {
-    computed, nextTick, ref, shallowRef, AbortController,
+    computed, nextTick, ref, shallowRef, AbortController, formatBytes,
     defineProps: () => ({
       request: async (path, options = {}) => {
         const method = options.method ?? 'GET'
@@ -199,7 +200,7 @@ test('size limit from target list applies even while target detail is still load
   assert.equal(page.loading.value, false)
   assert.equal(page.maxBytes.value, 1024)
   page.chooseFile({ target: { files: [zipFile('big.zip', 2048)] } })
-  assert.match(page.fileProblem.value, /1\.0 KiB/)
+  assert.match(page.fileProblem.value, /1 KiB/)
   page.chooseFile({ target: { files: [zipFile('ok.zip', 512)] } })
   assert.equal(page.fileProblem.value, '')
   assert.equal(page.canSubmitUpload.value, false, 'must not allow upload before target detail is confirmed')
@@ -323,7 +324,7 @@ test('keeps file on failure and maps status codes to actionable messages', async
   page.chooseFile({ target: { files: [zipFile()] } })
   const cases = [
     [400, { error: 'ZIP 中未找到 index.html' }, /index\.html/],
-    [409, { error: '已有前端发布任务正在进行，请稍后重试' }, /已有前端发布任务/],
+    [409, { error: '已有前端发布、还原或文件保存任务正在进行，请稍后重试' }, /已有前端发布.*任务正在进行/],
     [413, null, /上传上限.*反向代理/s],
     [403, { error: 'cross-origin request rejected' }, /public_origin.*Origin/s],
     [504, null, /核对当前版本/],
@@ -574,7 +575,7 @@ function filesDialogPage({ target, request, confirm = () => true } = {}) {
       throw new Error('unexpected request ' + path)
     } }),
     defineEmits: () => (name, value) => emitted.push([name, value]),
-    flattenTree,
+    flattenTree, formatBytes,
     window: {
       confirm,
       addEventListener: (type, handler) => { listeners[type] = handler },

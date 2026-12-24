@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import OpsDialog from './OpsDialog.vue'
 import UiIcon from './UiIcon.vue'
 import { flattenTree } from './fileTree.js'
+import { formatBytes } from './domain.js'
 
 const props = defineProps({
   target: { type: Object, required: true },
@@ -32,13 +33,6 @@ let openSeq = 0
 
 const dirty = computed(() => Boolean(current.value?.preview) && !current.value.mixed && draft.value !== original.value)
 const editable = computed(() => Boolean(current.value?.preview) && !current.value.mixed && !props.pageBusy && !saving.value && !busy.value)
-
-function formatSize(size) {
-  const value = Number(size) || 0
-  if (value < 1024) return `${value} B`
-  if (value < 1048576) return `${(value / 1024).toFixed(1)} KB`
-  return `${(value / 1048576).toFixed(1)} MB`
-}
 
 function formatDate(value) {
   return value ? new Date(value).toLocaleString('zh-CN') : ''
@@ -210,7 +204,7 @@ onBeforeUnmount(() => {
               <UiIcon v-if="row.directory" name="chevron" :size="12" class="file-chevron" :class="{ open: isExpanded(row.path) }" />
               <UiIcon v-else name="file" :size="13" class="file-icon" />
               <span class="file-name">{{ row.name }}</span>
-              <small v-if="row.available && !row.directory">{{ formatSize(row.size) }}</small>
+              <small v-if="row.available && !row.directory">{{ formatBytes(row.size) }}</small>
             </button>
           </template>
         </aside>
@@ -225,7 +219,7 @@ onBeforeUnmount(() => {
             <div class="file-header">
               <strong :title="currentPath">{{ currentPath }}</strong>
               <span class="file-badge" :class="editable && current.preview && !current.mixed ? 'file-badge-editable' : 'file-badge-readonly'">{{ current.preview && !current.mixed ? (pageBusy ? '任务中暂不可改' : '可编辑') : '仅查看' }}</span>
-              <span>{{ formatSize(current.size) }}</span>
+              <span>{{ formatBytes(current.size) }}</span>
               <span v-if="current.modified">{{ formatDate(current.modified) }}</span>
               <span v-if="dirty" class="file-dirty">未保存</span>
               <button class="button button-plain button-small" type="button" :disabled="busy || saving" @click="reloadCurrent">重新加载</button>

@@ -178,7 +178,7 @@ func (h *handler) deleteCustomFrontend(w http.ResponseWriter, r *http.Request) {
 	h.frontendTargetsMu.Lock()
 	defer h.frontendTargetsMu.Unlock()
 	if !h.frontendMu.TryLock() {
-		writeError(w, http.StatusConflict, "已有前端发布任务正在进行，请稍后重试")
+		writeError(w, http.StatusConflict, frontendBusyMessage)
 		return
 	}
 	defer h.frontendMu.Unlock()
