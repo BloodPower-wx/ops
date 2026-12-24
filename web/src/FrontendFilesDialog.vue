@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import DiffView from './DiffView.vue'
 import OpsDialog from './OpsDialog.vue'
 import UiIcon from './UiIcon.vue'
 import { flattenTree } from './fileTree.js'
@@ -27,6 +28,7 @@ const draft = ref('')
 const eol = ref('\n')
 const busy = ref(false)
 const saving = ref(false)
+const review = ref(false)
 const error = ref('')
 const notice = ref('')
 let openSeq = 0
@@ -86,6 +88,7 @@ function applyFileResult(result, path) {
   eol.value = hasCRLF ? '\r\n' : '\n'
   original.value = text.replaceAll('\r\n', '\n')
   draft.value = original.value
+  review.value = false
 }
 
 async function openFile(path, { force = false } = {}) {
@@ -115,6 +118,14 @@ function resetDraft() {
   if (saving.value || busy.value) return
   if (dirty.value && !window.confirm('放弃当前未保存的修改，恢复到服务器上的内容？')) return
   draft.value = original.value
+  review.value = false
+}
+
+function inspect() {
+  if (saving.value || busy.value || !dirty.value || !editable.value) return
+  error.value = ''
+  notice.value = ''
+  review.value = true
 }
 
 function encodedDraft() {
@@ -143,6 +154,7 @@ async function save() {
     emit('saved', { path })
   } catch (cause) {
     if (cause?.status === 412) {
+      review.value = false
       error.value = (cause.message || '服务器文件已变化') + '。你的草稿已保留，可点击「重新加载」查看服务器最新内容后再修改。'
     } else {
       error.value = cause?.message || '保存失败，请稍后重试。'
@@ -230,11 +242,14 @@ onBeforeUnmount(() => {
             <p v-else-if="current.mixed" class="file-edit-hint">文件包含混合换行格式，为避免改坏格式仅供查看。</p>
 
             <template v-if="current.preview">
-              <div class="file-input"><textarea v-model="draft" :readonly="!editable" spellcheck="false" aria-label="文件内容"></textarea></div>
+              <div v-if="!review" class="file-input"><textarea v-model="draft" :readonly="!editable" spellcheck="false" aria-label="文件内容"></textarea></div>
+              <DiffView v-else :before="original" :after="draft" left-label="原文件" right-label="修改后" title="差异" />
               <div class="file-actions">
-                <span class="file-actions-hint">保存后立即生效（nginx 无需重启），但不会生成备份</span>
-                <button class="button button-secondary" type="button" :disabled="saving || !dirty" @click="resetDraft">放弃未保存修改</button>
-                <button class="button button-primary" type="button" :disabled="saving || busy || !dirty || !editable || pageBusy" @click="save">{{ saving ? '正在保存…' : '保存修改' }}</button>
+                <span class="file-actions-hint">{{ review ? '确认差异无误后写入，保存后立即生效，不会生成备份' : '保存后立即生效（nginx 无需重启），但不会生成备份' }}</span>
+                <button v-if="review" class="button button-secondary" type="button" :disabled="saving || busy" @click="review = false">返回编辑</button>
+                <button v-else class="button button-secondary" type="button" :disabled="saving || !dirty" @click="resetDraft">放弃未保存修改</button>
+                <button v-if="!review" class="button button-secondary" type="button" :disabled="saving || busy || !dirty || !editable || pageBusy" @click="inspect">审阅差异</button>
+                <button v-else class="button button-primary" type="button" :disabled="saving || busy || !dirty || !editable || pageBusy" @click="save">{{ saving ? '正在保存…' : '确认写入' }}</button>
               </div>
             </template>
           </template>

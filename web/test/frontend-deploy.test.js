@@ -569,7 +569,7 @@ function filesDialogPage({ target, request, confirm = () => true } = {}) {
   const listeners = {}
   const resolvedTarget = target || { kind: 'service', targetId: 'app', serviceId: 'app', name: 'App', dir: '/srv/app/front/dist' }
   const setup = read('FrontendFilesDialog.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
-  const page = runInNewContext(`${setup}\n;({ rows, current, currentPath, draft, original, dirty, editable, error, notice, rootLoading, folderError, toggleFolder, openFile, save, resetDraft, reloadCurrent, requestClose, refreshTree, loadRoot, endpoint })`, {
+  const page = runInNewContext(`${setup}\n;({ rows, current, currentPath, draft, original, dirty, editable, review, inspect, error, notice, rootLoading, folderError, toggleFolder, openFile, save, resetDraft, reloadCurrent, requestClose, refreshTree, loadRoot, endpoint })`, {
     computed, reactive, ref, onMounted: cb => mounted.push(cb), onBeforeUnmount: cb => unmountedHooks.push(cb),
     defineProps: () => ({ target: resolvedTarget, pageBusy: false, request: async (path, options = {}) => {
       const method = options.method ?? 'GET'
@@ -629,6 +629,50 @@ test('files dialog lazily expands tree, edits text with CRLF preserved, and save
   assert.equal(dialog.page.dirty.value, false)
   assert.match(dialog.page.notice.value, /未生成历史备份/)
   assert.ok(dialog.emitted.some(([event]) => event === 'saved'))
+})
+
+test('files dialog offers a review-diff step before writing and resets review on reload or conflict', async () => {
+  let conflict = false
+  const dialog = filesDialogPage({
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      const url = new URL('http://localhost' + path)
+      const rel = url.searchParams.get('path') ?? ''
+      if (method === 'GET' && rel === '') return { type: 'directory', entries: [{ name: 'index.html', directory: false, size: 12, available: true }] }
+      if (method === 'GET' && rel === 'index.html') return { type: 'file', preview: true, content: '<p>old</p>', version: 'v1' }
+      if (method === 'PUT' && rel === 'index.html') {
+        if (conflict) throw Object.assign(new Error('文件已在服务器上变化'), { status: 412 })
+        return { type: 'file', preview: true, size: 12, version: 'v2' }
+      }
+      throw new Error('unexpected ' + method + ' ' + path)
+    },
+  })
+  await dialog.loaded
+  await dialog.page.openFile('index.html')
+  assert.equal(dialog.page.review.value, false)
+  dialog.page.inspect()
+  assert.equal(dialog.page.review.value, false, 'no review when clean')
+
+  dialog.page.draft.value = '<p>new</p>'
+  dialog.page.inspect()
+  assert.equal(dialog.page.review.value, true)
+  assert.equal(dialog.requests.filter(([, method]) => method === 'PUT').length, 0, 'review does not write')
+  dialog.page.resetDraft()
+  assert.equal(dialog.page.review.value, false, 'resetting draft exits review')
+
+  dialog.page.draft.value = '<p>new</p>'
+  dialog.page.inspect()
+  conflict = true
+  await dialog.page.save()
+  assert.equal(dialog.page.review.value, false, '412 conflict exits review')
+  conflict = false
+  await dialog.page.save()
+  assert.equal(dialog.page.review.value, false, 'successful write exits review')
+  assert.match(dialog.page.notice.value, /未生成历史备份/)
+
+  const source = read('FrontendFilesDialog.vue')
+  assert.match(source, /<DiffView v-else :before="original" :after="draft"/)
+  assert.match(source, /@click="inspect">审阅差异</)
 })
 
 test('files dialog guards dirty file switches, close, 412 conflicts and binary files', async () => {
