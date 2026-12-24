@@ -30,15 +30,16 @@ type handler struct {
 	sessions   *sessionStore
 	logins     *loginLimiter
 	// trustedProxies 非空时才采纳 X-Forwarded-For / X-Real-IP 判定客户端地址。
-	trustedProxies []netip.Prefix
-	inventoryMu    sync.Mutex
-	logSearchSlots chan struct{}
-	jarUploads     chan struct{}
-	jarCommitMu    sync.Mutex
-	frontendMu     sync.Mutex
-	updater        *panelUpdater
-	statusMu       sync.Mutex
-	statusRefresh  *statusRefresh
+	trustedProxies    []netip.Prefix
+	inventoryMu       sync.Mutex
+	logSearchSlots    chan struct{}
+	jarUploads        chan struct{}
+	jarCommitMu       sync.Mutex
+	frontendMu        sync.Mutex
+	frontendTargetsMu sync.Mutex
+	updater           *panelUpdater
+	statusMu          sync.Mutex
+	statusRefresh     *statusRefresh
 }
 
 func NewHandler(config ops.Config, manager *ops.Manager, repository *ops.Repository) http.Handler {
@@ -103,6 +104,10 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	mux.Handle("POST /api/panel/update/restart", h.requireSession(http.HandlerFunc(h.restartPanel)))
 	// 前端发布：上传 zip 后替换 <应用目录>/front/dist，旧版本按时间戳备份。
 	mux.Handle("GET /api/frontend/targets", h.requireSession(http.HandlerFunc(h.frontendTargets)))
+	mux.Handle("POST /api/frontend/custom", h.requireSession(http.HandlerFunc(h.createCustomFrontend)))
+	mux.Handle("GET /api/frontend/custom/{id}", h.requireSession(http.HandlerFunc(h.customFrontendInfo)))
+	mux.Handle("DELETE /api/frontend/custom/{id}", h.requireSession(http.HandlerFunc(h.deleteCustomFrontend)))
+	mux.Handle("POST /api/frontend/custom/{id}/deploy", h.requireSession(http.HandlerFunc(h.deployCustomFrontend)))
 	mux.Handle("GET /api/services/{id}/frontend", h.requireSession(http.HandlerFunc(h.frontendInfo)))
 	mux.Handle("POST /api/services/{id}/frontend", h.requireSession(http.HandlerFunc(h.deployFrontend)))
 	if monitor != nil {

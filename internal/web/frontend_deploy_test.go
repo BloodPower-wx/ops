@@ -34,8 +34,13 @@ func frontendTestHandler(t *testing.T) (http.Handler, *ops.Manager, *http.Cookie
 	}
 	cfg.Groups = []ops.Group{{ID: "g", Name: "Group", StartMode: ops.StartSequential, Services: []string{"app"}}}
 	cfg.Services = []ops.Service{{ID: "app", GroupID: "g", Name: "App", AppDir: appDir}}
+	repository, err := ops.OpenRepository(filepath.Join(root, "inventory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
 	manager := ops.NewManager(cfg, nil)
-	handler := NewHandler(cfg, manager, nil)
+	handler := NewHandler(cfg, manager, repository)
 	return handler, manager, loginForStream(t, handler), appDir, frontDir
 }
 
@@ -60,6 +65,11 @@ func frontendZipFixture(t *testing.T, files map[string]string) []byte {
 
 func frontendUploadRequest(t *testing.T, cookie *http.Cookie, filename string, data []byte) *http.Request {
 	t.Helper()
+	return frontendUploadRequestTo(t, cookie, "/api/services/app/frontend", filename, data)
+}
+
+func frontendUploadRequestTo(t *testing.T, cookie *http.Cookie, endpoint, filename string, data []byte) *http.Request {
+	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", filename)
@@ -72,8 +82,28 @@ func frontendUploadRequest(t *testing.T, cookie *http.Cookie, filename string, d
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/services/app/frontend", &body)
+	req := httptest.NewRequest(http.MethodPost, endpoint, &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return req
+}
+
+func frontendJSONRequest(t *testing.T, cookie *http.Cookie, method, endpoint string, body any) *http.Request {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	req := httptest.NewRequest(method, endpoint, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if cookie != nil {
 		req.AddCookie(cookie)
 	}
@@ -102,7 +132,7 @@ func TestFrontendDeployReplacesDistAndKeepsBackup(t *testing.T) {
 		t.Fatalf("deploy status = %d: %s", res.Code, res.Body.String())
 	}
 	result := decodeFrontendResult(t, res)
-	if result.Path != "front/dist" || result.Files != 2 || result.Backup == "" || !isFrontendBackupName(result.Backup) {
+	if result.Path != "front/dist" || result.Files != 2 || result.Backup == "" || !isFrontendBackupName("dist", result.Backup) {
 		t.Fatalf("unexpected result: %#v", result)
 	}
 	if data, err := os.ReadFile(filepath.Join(frontDir, "dist", "index.html")); err != nil || string(data) != "new index" {
@@ -225,7 +255,7 @@ func TestFrontendDeployPrunesBackupsBeyondLimit(t *testing.T) {
 	if result.Pruned != 6 {
 		t.Fatalf("pruned = %d, want 6", result.Pruned)
 	}
-	backups := listFrontendBackups(frontDir)
+	backups := listFrontendBackups(frontDir, "dist")
 	if len(backups) != maxFrontendBackups {
 		t.Fatalf("backup count = %d, want %d", len(backups), maxFrontendBackups)
 	}
@@ -253,10 +283,14 @@ func TestFrontendTargetsAndInfoListBuiltinServices(t *testing.T) {
 		t.Fatalf("targets status = %d: %s", res.Code, res.Body.String())
 	}
 	var payload struct {
-		Targets []frontendTargetSummary `json:"targets"`
+		Targets        []frontendTargetSummary `json:"targets"`
+		MaxUploadBytes int64                   `json:"maxUploadBytes"`
 	}
 	if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
+	}
+	if payload.MaxUploadBytes != 4<<20 {
+		t.Fatalf("maxUploadBytes = %d, want %d", payload.MaxUploadBytes, 4<<20)
 	}
 	if len(payload.Targets) != 1 || payload.Targets[0].ServiceID != "app" || payload.Targets[0].AppDir != appDir ||
 		payload.Targets[0].RelativePath != "front/dist" || !payload.Targets[0].DistExists {
@@ -271,5 +305,140 @@ func TestFrontendDeployRequiresSession(t *testing.T) {
 	handler.ServeHTTP(res, frontendUploadRequest(t, nil, "dist.zip", zipData))
 	if res.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated deploy status = %d, want 401", res.Code)
+	}
+}
+
+func TestCustomFrontendTargetCreateDeployAndDelete(t *testing.T) {
+	handler, _, cookie, _, _ := frontendTestHandler(t)
+	siteRoot := t.TempDir()
+	targetDir := filepath.Join(siteRoot, "dist")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "index.html"), []byte("old site"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": "独立前端", "dir": targetDir}))
+	if res.Code != http.StatusCreated {
+		t.Fatalf("create custom target status = %d: %s", res.Code, res.Body.String())
+	}
+	var created frontendTargetSummary
+	if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Kind != "custom" || created.CustomID == "" || created.Dir != targetDir || created.Name != "独立前端" {
+		t.Fatalf("unexpected created target: %#v", created)
+	}
+	customID := created.CustomID
+
+	duplicate := httptest.NewRecorder()
+	handler.ServeHTTP(duplicate, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": "重复", "dir": targetDir}))
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("duplicate custom target status = %d, want 409: %s", duplicate.Code, duplicate.Body.String())
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/frontend/targets", nil)
+	listReq.AddCookie(cookie)
+	listRes := httptest.NewRecorder()
+	handler.ServeHTTP(listRes, listReq)
+	var listed struct {
+		Targets []frontendTargetSummary `json:"targets"`
+	}
+	if err := json.Unmarshal(listRes.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, target := range listed.Targets {
+		if target.TargetID == customID && target.Kind == "custom" && target.Dir == targetDir {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("custom target missing from list: %#v", listed.Targets)
+	}
+
+	zipData := frontendZipFixture(t, map[string]string{"index.html": "new site", "assets/app.js": "x"})
+	deployRes := httptest.NewRecorder()
+	handler.ServeHTTP(deployRes, frontendUploadRequestTo(t, cookie, "/api/frontend/custom/"+customID+"/deploy", "dist.zip", zipData))
+	if deployRes.Code != http.StatusOK {
+		t.Fatalf("custom deploy status = %d: %s", deployRes.Code, deployRes.Body.String())
+	}
+	result := decodeFrontendResult(t, deployRes)
+	if result.Kind != "custom" || result.CustomID != customID || result.Path != targetDir || result.Backup == "" || !isFrontendBackupName("dist", result.Backup) {
+		t.Fatalf("unexpected custom deploy result: %#v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(targetDir, "index.html")); err != nil || string(data) != "new site" {
+		t.Fatalf("custom target index.html = %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(siteRoot, result.Backup, "index.html")); err != nil || string(data) != "old site" {
+		t.Fatalf("custom backup index.html = %q, %v", data, err)
+	}
+
+	infoReq := httptest.NewRequest(http.MethodGet, "/api/frontend/custom/"+customID, nil)
+	infoReq.AddCookie(cookie)
+	infoRes := httptest.NewRecorder()
+	handler.ServeHTTP(infoRes, infoReq)
+	if infoRes.Code != http.StatusOK {
+		t.Fatalf("custom info status = %d: %s", infoRes.Code, infoRes.Body.String())
+	}
+	var info frontendTargetInfo
+	if err := json.Unmarshal(infoRes.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.CustomID != customID || info.FileCount != 2 || len(info.Backups) != 1 {
+		t.Fatalf("unexpected custom info: %#v", info)
+	}
+
+	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/frontend/custom/"+customID, nil)
+	deleteReq.AddCookie(cookie)
+	deleteRes := httptest.NewRecorder()
+	handler.ServeHTTP(deleteRes, deleteReq)
+	if deleteRes.Code != http.StatusNoContent {
+		t.Fatalf("delete custom target status = %d: %s", deleteRes.Code, deleteRes.Body.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(targetDir, "index.html")); err != nil || string(data) != "new site" {
+		t.Fatalf("deleting custom target removed files: %q, %v", data, err)
+	}
+	missingReq := httptest.NewRequest(http.MethodGet, "/api/frontend/custom/"+customID, nil)
+	missingReq.AddCookie(cookie)
+	missingRes := httptest.NewRecorder()
+	handler.ServeHTTP(missingRes, missingReq)
+	if missingRes.Code != http.StatusNotFound {
+		t.Fatalf("deleted custom target info status = %d, want 404", missingRes.Code)
+	}
+}
+
+func TestCustomFrontendTargetRejectsUnsafeDirs(t *testing.T) {
+	handler, _, cookie, appDir, _ := frontendTestHandler(t)
+	root := filepath.Dir(appDir)
+	notDir := filepath.Join(root, "not-a-dir")
+	if err := os.WriteFile(notDir, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		dir  string
+	}{
+		{name: "root", dir: "/"},
+		{name: "relative", dir: "data/www/dist"},
+		{name: "single level", dir: "/data"},
+		{name: "system dir", dir: "/etc/nginx/html"},
+		{name: "missing parent", dir: filepath.Join(root, "missing", "dist")},
+		{name: "existing file", dir: notDir},
+		{name: "app dir", dir: appDir},
+		{name: "ancestor of app", dir: root},
+		{name: "service front dist", dir: filepath.Join(appDir, "front", "dist")},
+		{name: "database dir", dir: filepath.Join(root, "inventory.db", "dist")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": "测试", "dir": tc.dir}))
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("dir %q status = %d, want 400: %s", tc.dir, res.Code, res.Body.String())
+			}
+		})
 	}
 }

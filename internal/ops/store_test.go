@@ -27,8 +27,8 @@ func TestRepositoryMigratesAndLoadsEmptyInventory(t *testing.T) {
 	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 8 {
-		t.Fatalf("schema version = %d, want 8", version)
+	if version != 9 {
+		t.Fatalf("schema version = %d, want 9", version)
 	}
 	var foreignKeys int
 	if err := repository.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
@@ -144,8 +144,8 @@ func TestRepositoryUpgradesV1WithoutLosingServices(t *testing.T) {
 	}
 	defer repository.Close()
 	var version int
-	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
-		t.Fatalf("schema version = %d, err = %v, want 8", version, err)
+	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 9 {
+		t.Fatalf("schema version = %d, err = %v, want 9", version, err)
 	}
 	inventory, err := repository.Inventory()
 	if err != nil || len(inventory.Services) != 2 {
@@ -169,7 +169,7 @@ func TestRepositoryUpgradesV7AddsAccessURL(t *testing.T) {
 	if err := repository.CreateService(ServiceInput{ID: "s", GroupID: "g", Name: "S", AppDir: "/srv/s", Log: "/srv/s/app.log", Port: "8080"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.db.Exec(`ALTER TABLE services DROP COLUMN access_url; PRAGMA user_version = 7`); err != nil {
+	if _, err := repository.db.Exec(`ALTER TABLE services DROP COLUMN access_url; DROP TABLE frontend_targets; PRAGMA user_version = 7`); err != nil {
 		t.Fatal(err)
 	}
 	if err := repository.Close(); err != nil {

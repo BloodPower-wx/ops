@@ -96,29 +96,29 @@ test('application rows feature only the applicable start or stop action', () => 
   assert.equal(app.primaryServiceAction(stopped), undefined)
 })
 
-test('the row file link navigates to files while the row log link opens the dock without leaving the list', () => {
+test('the row file link navigates to files and the row log link goes straight to the log center', () => {
   const pushes = []
-  const app = appState('openServiceFiles, openServiceLogs, dockOpen, dockAppIds, dockActiveId, currentPage', {
+  const app = appState('openServiceFiles, openServiceLogs, dockOpen, groups, routePath, routeSearch', {
     window: windowDouble({ history: { pushState: (state, title, path) => pushes.push(path) } }),
   })
+  app.groups.value = [{ id: 'g1', name: '后台管理', services: [{ id: 'worker', name: 'Worker' }] }]
 
   app.openServiceLogs({ id: 'worker' })
+  assert.equal(app.dockOpen.value, false)
+  assert.equal(app.routePath.value, '/logs')
+  assert.equal(app.routeSearch.value, '?group=g1&app=worker')
   app.openServiceFiles({ id: 'order api' })
-
-  assert.equal(app.dockOpen.value, true)
-  assert.equal(app.dockActiveId.value, 'worker')
-  assert.deepEqual(Array.from(app.dockAppIds.value), ['worker'])
-  assert.deepEqual(pushes, ['/apps/order%20api/files'])
+  assert.deepEqual(pushes, ['/logs?group=g1&app=worker', '/apps/order%20api/files'])
 })
 
-test('opening the dock from a row log link clears the previously selected job', () => {
-  const app = appState('openRuntimeDock, openServiceLogs, dockJobId, dockAppIds')
+test('the runtime dock remains available for lifecycle jobs while the log center menu item is merged into row logs', () => {
+  const app = appState('openRuntimeDock, dockOpen, dockJobId, dockAppIds')
   app.openRuntimeDock(['api'], 'job-1')
+  assert.equal(app.dockOpen.value, true)
   assert.equal(app.dockJobId.value, 'job-1')
-
-  app.openServiceLogs({ id: 'worker' })
-  assert.equal(app.dockJobId.value, '')
-  assert.deepEqual(Array.from(app.dockAppIds.value).slice(0, 2), ['worker', 'api'])
+  assert.deepEqual(Array.from(app.dockAppIds.value), ['api'])
+  const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+  assert.equal(template.includes('在日志中心打开</DropdownMenuItem>'), false)
 })
 
 test('signing out clears the job list and stops polling', async () => {
@@ -444,4 +444,27 @@ test('a persisted JAR restore retains its label after reload', async () => {
   app.authenticated.value = true
   await app.restoreJobs()
   assert.equal(app.actionLabel(app.jobs.value[0].action), '恢复上一版 JAR')
+})
+
+test('frontend zip upload blocks route leave unless confirmed and resets on session clear', () => {
+  let allow = false
+  const prompts = []
+  const app = appState('authenticated, canLeavePage, clearSession, frontendUploading, navigate, routePath', {
+    window: windowDouble({
+      confirm: message => { prompts.push(message); return allow },
+      history: { pushState() {} },
+    }),
+  })
+  app.frontendUploading.value = true
+  assert.equal(app.navigate('/logs'), false)
+  assert.equal(app.routePath.value, '/')
+  assert.match(prompts[0], /前端 ZIP 发布仍在进行/)
+
+  allow = true
+  assert.equal(app.navigate('/logs'), true)
+  assert.equal(app.routePath.value, '/logs')
+
+  app.frontendUploading.value = true
+  app.clearSession()
+  assert.equal(app.frontendUploading.value, false)
 })

@@ -47,12 +47,17 @@ type frontendBackupInfo struct {
 }
 
 type frontendTargetSummary struct {
-	ServiceID    string     `json:"serviceId"`
-	ServiceName  string     `json:"serviceName"`
-	GroupID      string     `json:"groupId"`
-	GroupName    string     `json:"groupName"`
-	AppDir       string     `json:"appDir"`
-	RelativePath string     `json:"relativePath"`
+	Kind         string     `json:"kind"`
+	TargetID     string     `json:"targetId"`
+	ServiceID    string     `json:"serviceId,omitempty"`
+	CustomID     string     `json:"customId,omitempty"`
+	ServiceName  string     `json:"serviceName,omitempty"`
+	Name         string     `json:"name"`
+	GroupID      string     `json:"groupId,omitempty"`
+	GroupName    string     `json:"groupName,omitempty"`
+	AppDir       string     `json:"appDir,omitempty"`
+	Dir          string     `json:"dir"`
+	RelativePath string     `json:"relativePath,omitempty"`
 	DistExists   bool       `json:"distExists"`
 	DistModified *time.Time `json:"distModified,omitempty"`
 }
@@ -66,34 +71,78 @@ type frontendTargetInfo struct {
 }
 
 type frontendDeployResult struct {
-	ServiceID    string    `json:"serviceId"`
-	Path         string    `json:"path"`
-	AbsolutePath string    `json:"absolutePath"`
-	Backup       string    `json:"backup,omitempty"`
-	Files        int       `json:"files"`
-	Size         int64     `json:"size"`
-	ZipSize      int64     `json:"zipSize"`
-	SHA256       string    `json:"sha256"`
-	DeployedAt   time.Time `json:"deployedAt"`
-	Pruned       int       `json:"pruned"`
-	Warning      string    `json:"warning,omitempty"`
+	Kind       string    `json:"kind"`
+	ServiceID  string    `json:"serviceId,omitempty"`
+	CustomID   string    `json:"customId,omitempty"`
+	Path       string    `json:"path"`
+	Dir        string    `json:"dir"`
+	Backup     string    `json:"backup,omitempty"`
+	Files      int       `json:"files"`
+	Size       int64     `json:"size"`
+	ZipSize    int64     `json:"zipSize"`
+	SHA256     string    `json:"sha256"`
+	DeployedAt time.Time `json:"deployedAt"`
+	Pruned     int       `json:"pruned"`
+	Warning    string    `json:"warning,omitempty"`
 }
 
-func frontendSummary(service ops.Service, groupID, groupName string) frontendTargetSummary {
-	summary := frontendTargetSummary{
-		ServiceID:    service.ID,
-		ServiceName:  service.Name,
-		GroupID:      groupID,
-		GroupName:    groupName,
-		AppDir:       service.AppDir,
-		RelativePath: frontendRelativeDist,
+// frontendDeployTarget 描述一次发布的落盘目标：内置应用固定为 <应用目录>/front/dist，
+// 手动地址为登记时校验过的绝对目录。
+type frontendDeployTarget struct {
+	Kind        string
+	ServiceID   string
+	CustomID    string
+	Name        string
+	Dir         string
+	DisplayPath string
+	AppDir      string
+}
+
+func (t frontendDeployTarget) key() string {
+	if t.Kind == "custom" {
+		return "custom:" + t.CustomID
 	}
-	distPath := filepath.Join(service.AppDir, frontendDirName, frontendDistName)
-	if info, err := os.Lstat(distPath); err == nil && info.IsDir() {
+	return "service:" + t.ServiceID
+}
+
+func serviceFrontendDir(service ops.Service) string {
+	return filepath.Join(service.AppDir, frontendDirName, frontendDistName)
+}
+
+func applyFrontendDistState(summary *frontendTargetSummary) {
+	if info, err := os.Lstat(summary.Dir); err == nil && info.IsDir() {
 		summary.DistExists = true
 		modified := info.ModTime().UTC()
 		summary.DistModified = &modified
 	}
+}
+
+func frontendSummary(service ops.Service, groupID, groupName string) frontendTargetSummary {
+	summary := frontendTargetSummary{
+		Kind:         "service",
+		TargetID:     service.ID,
+		ServiceID:    service.ID,
+		ServiceName:  service.Name,
+		Name:         service.Name,
+		GroupID:      groupID,
+		GroupName:    groupName,
+		AppDir:       service.AppDir,
+		Dir:          serviceFrontendDir(service),
+		RelativePath: frontendRelativeDist,
+	}
+	applyFrontendDistState(&summary)
+	return summary
+}
+
+func customFrontendSummary(target ops.FrontendTarget) frontendTargetSummary {
+	summary := frontendTargetSummary{
+		Kind:     "custom",
+		TargetID: target.ID,
+		CustomID: target.ID,
+		Name:     target.Name,
+		Dir:      target.Dir,
+	}
+	applyFrontendDistState(&summary)
 	return summary
 }
 
@@ -107,7 +156,18 @@ func (h *handler) frontendTargets(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, frontendSummary(service, group.ID, group.Name))
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"targets": targets})
+	if h.repository != nil {
+		customs, err := h.repository.ListFrontendTargets()
+		if err != nil {
+			log.Printf("list frontend targets: %v", err)
+			writeError(w, http.StatusInternalServerError, "无法读取手动添加的前端地址")
+			return
+		}
+		for _, custom := range customs {
+			targets = append(targets, customFrontendSummary(custom))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "maxUploadBytes": h.maxFrontendUploadBytes()})
 }
 
 func (h *handler) frontendInfo(w http.ResponseWriter, r *http.Request) {
@@ -127,14 +187,17 @@ func (h *handler) frontendInfo(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	writeJSON(w, http.StatusOK, h.buildFrontendInfo(frontendSummary(service, service.GroupID, groupName)))
+}
+
+func (h *handler) buildFrontendInfo(summary frontendTargetSummary) frontendTargetInfo {
 	info := frontendTargetInfo{
-		frontendTargetSummary: frontendSummary(service, service.GroupID, groupName),
-		Backups:               listFrontendBackups(filepath.Join(service.AppDir, frontendDirName)),
+		frontendTargetSummary: summary,
+		Backups:               listFrontendBackups(filepath.Dir(summary.Dir), filepath.Base(summary.Dir)),
 		MaxUploadBytes:        h.maxFrontendUploadBytes(),
 	}
-	distPath := filepath.Join(service.AppDir, frontendDirName, frontendDistName)
-	if stat, err := os.Lstat(distPath); err == nil && stat.IsDir() {
-		_ = filepath.WalkDir(distPath, func(_ string, entry fs.DirEntry, walkErr error) error {
+	if info.DistExists {
+		_ = filepath.WalkDir(summary.Dir, func(_ string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return nil
 			}
@@ -147,7 +210,7 @@ func (h *handler) frontendInfo(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	}
-	writeJSON(w, http.StatusOK, info)
+	return info
 }
 
 func (h *handler) maxFrontendUploadBytes() int64 {
@@ -158,14 +221,14 @@ func (h *handler) maxFrontendUploadBytes() int64 {
 	return limit
 }
 
-func listFrontendBackups(frontDir string) []frontendBackupInfo {
+func listFrontendBackups(parentDir, base string) []frontendBackupInfo {
 	backups := make([]frontendBackupInfo, 0)
-	entries, err := os.ReadDir(frontDir)
+	entries, err := os.ReadDir(parentDir)
 	if err != nil {
 		return backups
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !isFrontendBackupName(entry.Name()) {
+		if !entry.IsDir() || !isFrontendBackupName(base, entry.Name()) {
 			continue
 		}
 		info, infoErr := entry.Info()
@@ -178,12 +241,12 @@ func listFrontendBackups(frontDir string) []frontendBackupInfo {
 	return backups
 }
 
-// isFrontendBackupName 匹配 distYYYYMMDDHHMMSS 以及同秒冲突时的 -2 后缀。
-func isFrontendBackupName(name string) bool {
-	if !strings.HasPrefix(name, frontendDistName) {
+// isFrontendBackupName 匹配 <目录名>YYYYMMDDHHMMSS 以及同秒冲突时的 -2 后缀。
+func isFrontendBackupName(base, name string) bool {
+	if base == "" || !strings.HasPrefix(name, base) {
 		return false
 	}
-	rest := strings.TrimPrefix(name, frontendDistName)
+	rest := strings.TrimPrefix(name, base)
 	if len(rest) < 14 {
 		return false
 	}
@@ -217,6 +280,17 @@ func (h *handler) deployFrontend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "仅内置管理的应用支持前端发布")
 		return
 	}
+	h.runFrontendDeploy(w, r, frontendDeployTarget{
+		Kind:        "service",
+		ServiceID:   service.ID,
+		Name:        service.Name,
+		Dir:         serviceFrontendDir(service),
+		DisplayPath: frontendRelativeDist,
+		AppDir:      service.AppDir,
+	})
+}
+
+func (h *handler) runFrontendDeploy(w http.ResponseWriter, r *http.Request, target frontendDeployTarget) {
 	if !h.frontendMu.TryLock() {
 		writeError(w, http.StatusConflict, "已有前端发布任务正在进行，请稍后重试")
 		return
@@ -227,26 +301,34 @@ func (h *handler) deployFrontend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("前端 ZIP 超过上传上限（%d MiB），请调整 server.max_upload_bytes 或选择较小的文件", limit>>20))
 		return
 	}
-	result, err := h.installFrontend(w, r, service, limit)
+	result, err := h.installFrontend(w, r, target, limit)
 	if err != nil {
 		failure := frontendFailure(err)
-		log.Printf("frontend deploy service=%q bytes=%d status=%d error=%v", id, result.ZipSize, failure.status, err)
+		log.Printf("frontend deploy target=%q bytes=%d status=%d error=%v", target.key(), result.ZipSize, failure.status, err)
 		writeError(w, failure.status, failure.message)
 		return
 	}
-	log.Printf("frontend deploy service=%q path=%q backup=%q files=%d bytes=%d zip=%d sha256=%s", id, result.Path, result.Backup, result.Files, result.Size, result.ZipSize, result.SHA256)
+	log.Printf("frontend deploy target=%q path=%q backup=%q files=%d bytes=%d zip=%d sha256=%s", target.key(), result.Path, result.Backup, result.Files, result.Size, result.ZipSize, result.SHA256)
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, service ops.Service, limit int64) (frontendDeployResult, error) {
+func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, target frontendDeployTarget, limit int64) (frontendDeployResult, error) {
 	var result frontendDeployResult
-	front, err := openOrCreateFrontendDir(service.AppDir)
+	parentPath := filepath.Dir(target.Dir)
+	base := filepath.Base(target.Dir)
+	var parent *os.File
+	var err error
+	if target.Kind == "service" {
+		parent, err = openOrCreateFrontendDir(target.AppDir)
+	} else {
+		parent, err = openFrontendParentDir(parentPath)
+	}
 	if err != nil {
 		return result, err
 	}
-	defer front.Close()
-	frontPath := filepath.Join(service.AppDir, frontendDirName)
-	available, err := jarDiskBudget(int(front.Fd()))
+	defer parent.Close()
+	parentFD := int(parent.Fd())
+	available, err := jarDiskBudget(parentFD)
 	if err != nil {
 		return result, err
 	}
@@ -254,7 +336,7 @@ func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, servic
 		return result, errJarDiskSpace
 	}
 
-	upload, err := os.CreateTemp(frontPath, ".jarops-frontend-upload-*.zip")
+	upload, err := os.CreateTemp(parentPath, ".jarops-frontend-upload-*.zip")
 	if err != nil {
 		return result, fmt.Errorf("无法在前端目录创建上传临时文件: %w", err)
 	}
@@ -272,7 +354,7 @@ func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, servic
 		return result, fmt.Errorf("无法写入上传的 ZIP: %w", err)
 	}
 
-	staging, err := os.MkdirTemp(frontPath, ".jarops-frontend-")
+	staging, err := os.MkdirTemp(parentPath, ".jarops-frontend-")
 	if err != nil {
 		return result, fmt.Errorf("无法在前端目录创建临时目录: %w", err)
 	}
@@ -288,64 +370,75 @@ func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, servic
 		return result, fmt.Errorf("无法设置新前端目录权限: %w", err)
 	}
 
-	distPath := filepath.Join(frontPath, frontendDistName)
-	backupName, err := chooseFrontendBackupName(frontPath)
+	targetExists, err := frontendDirExists(parentFD, base)
 	if err != nil {
 		return result, err
 	}
-	distExists := false
-	if info, statErr := os.Lstat(distPath); statErr == nil {
-		if !info.IsDir() {
-			return result, frontendError{http.StatusConflict, "front/dist 不是普通目录，无法自动备份，请先在服务器上核对"}
-		}
-		distExists = true
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return result, fmt.Errorf("无法读取当前前端目录: %w", statErr)
+	backupName, err := chooseFrontendBackupName(parentFD, base)
+	if err != nil {
+		return result, err
 	}
-	if distExists {
-		if err := os.Rename(distPath, filepath.Join(frontPath, backupName)); err != nil {
+	if targetExists {
+		if err := unix.Renameat(parentFD, base, parentFD, backupName); err != nil {
 			return result, fmt.Errorf("无法备份当前前端目录: %w", err)
 		}
 	}
-	if err := os.Rename(staging, distPath); err != nil {
-		if distExists {
-			if rollbackErr := os.Rename(filepath.Join(frontPath, backupName), distPath); rollbackErr != nil {
-				return result, fmt.Errorf("无法替换前端目录（%v），且恢复旧版本失败（%v），请到服务器核对 %s", err, rollbackErr, frontPath)
+	if err := unix.Renameat(parentFD, filepath.Base(staging), parentFD, base); err != nil {
+		if targetExists {
+			if rollbackErr := unix.Renameat(parentFD, backupName, parentFD, base); rollbackErr != nil {
+				return result, fmt.Errorf("无法替换前端目录（%v），且恢复旧版本失败（%v），请到服务器核对 %s", err, rollbackErr, parentPath)
 			}
 		}
 		return result, fmt.Errorf("无法替换前端目录: %w", err)
 	}
-	result.ServiceID = service.ID
-	result.Path = frontendRelativeDist
-	result.AbsolutePath = distPath
-	if distExists {
+	result.Kind = target.Kind
+	result.ServiceID = target.ServiceID
+	result.CustomID = target.CustomID
+	result.Path = target.DisplayPath
+	result.Dir = target.Dir
+	if targetExists {
 		result.Backup = backupName
 	}
 	result.Files, result.Size = files, expanded
 	result.DeployedAt = time.Now().UTC()
-	if err := syncDirectory(frontPath); err != nil {
+	if err := unix.Fsync(parentFD); err != nil {
 		return result, frontendError{http.StatusInternalServerError, "前端文件已更新，但无法确认磁盘同步完成，请检查目录状态"}
 	}
-	if distExists {
-		pruned, pruneErr := pruneFrontendBackups(frontPath, maxFrontendBackups, backupName)
+	if targetExists {
+		pruned, pruneErr := pruneFrontendBackups(parentPath, base, maxFrontendBackups, backupName)
 		result.Pruned = pruned
 		if pruneErr != nil {
-			log.Printf("frontend backup prune service=%q dir=%q error=%v", service.ID, frontPath, pruneErr)
-			result.Warning = "前端已更新，但清理超出保留数量的历史版本失败，请到服务器核对 front 目录。"
+			log.Printf("frontend backup prune target=%q dir=%q error=%v", target.key(), parentPath, pruneErr)
+			result.Warning = "前端已更新，但清理超出保留数量的历史版本失败，请到服务器核对目标目录。"
 		}
 	}
 	return result, nil
 }
 
-// pruneFrontendBackups 只保留最新的 keep 个 dist<时间戳> 备份目录，并确保刚生成的 protect 不被清理。
-func pruneFrontendBackups(frontDir string, keep int, protect string) (int, error) {
-	entries, err := os.ReadDir(frontDir)
+func frontendDirExists(parentFD int, base string) (bool, error) {
+	var stat unix.Stat_t
+	err := unix.Fstatat(parentFD, base, &stat, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("无法读取目标前端目录: %w", err)
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return false, frontendError{http.StatusConflict, "目标前端路径不是普通目录，无法自动备份，请先在服务器上核对"}
+	}
+	return true, nil
+}
+
+// pruneFrontendBackups 只保留最新的 keep 个 <目录名><时间戳> 备份，并确保刚生成的 protect 不被清理。
+func pruneFrontendBackups(parentDir, base string, keep int, protect string) (int, error) {
+	entries, err := os.ReadDir(parentDir)
 	if err != nil {
 		return 0, err
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() && isFrontendBackupName(entry.Name()) {
+		if entry.IsDir() && isFrontendBackupName(base, entry.Name()) {
 			names = append(names, entry.Name())
 		}
 	}
@@ -374,7 +467,7 @@ func pruneFrontendBackups(frontDir string, keep int, protect string) (int, error
 		if keepSet[name] {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(frontDir, name)); err != nil {
+		if err := os.RemoveAll(filepath.Join(parentDir, name)); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", name, err)
 			}
@@ -383,7 +476,10 @@ func pruneFrontendBackups(frontDir string, keep int, protect string) (int, error
 		removed++
 	}
 	if removed > 0 {
-		_ = syncDirectory(frontDir)
+		if dir, err := os.Open(parentDir); err == nil {
+			_ = dir.Sync()
+			dir.Close()
+		}
 	}
 	return removed, firstErr
 }
@@ -418,15 +514,32 @@ func openOrCreateFrontendDir(appDir string) (*os.File, error) {
 	return front, nil
 }
 
-func chooseFrontendBackupName(frontPath string) (string, error) {
-	base := frontendDistName + time.Now().Format("20060102150405")
-	for attempt := 1; attempt <= 1000; attempt++ {
-		name := base
-		if attempt > 1 {
-			name = fmt.Sprintf("%s-%d", base, attempt)
+func openFrontendParentDir(parentPath string) (*os.File, error) {
+	clean := filepath.Clean(parentPath)
+	if !filepath.IsAbs(clean) || clean == "/" {
+		return nil, frontendError{http.StatusBadRequest, "前端目录不能是根目录"}
+	}
+	rel := strings.TrimPrefix(clean, "/")
+	parent, _, err := openAppDir("/", rel)
+	if err != nil {
+		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
+			return nil, err
 		}
-		_, err := os.Lstat(filepath.Join(frontPath, name))
-		if errors.Is(err, os.ErrNotExist) {
+		return nil, frontendError{http.StatusConflict, "目标前端目录的上级目录不存在或不可访问"}
+	}
+	return parent, nil
+}
+
+func chooseFrontendBackupName(parentFD int, base string) (string, error) {
+	stamp := time.Now().Format("20060102150405")
+	for attempt := 1; attempt <= 1000; attempt++ {
+		name := base + stamp
+		if attempt > 1 {
+			name = fmt.Sprintf("%s%s-%d", base, stamp, attempt)
+		}
+		var stat unix.Stat_t
+		err := unix.Fstatat(parentFD, name, &stat, unix.AT_SYMLINK_NOFOLLOW)
+		if errors.Is(err, unix.ENOENT) {
 			return name, nil
 		}
 		if err != nil {
@@ -642,7 +755,7 @@ func cleanFrontendZipName(name string) (string, bool) {
 	return clean, true
 }
 
-// detectFrontendRoot 兼容三种常见压缩方式：dist 目录内容直接打包、外层带 dist/、外层带 front/dist/ 或单个顶层目录。
+// detectFrontendRoot 兼容常见压缩方式：dist 目录内容直接打包、外层带 dist/、外层带 front/dist/ 或单个顶层目录。
 func detectFrontendRoot(entries []frontendZipEntry) (string, bool) {
 	names := make(map[string]bool, len(entries))
 	for _, entry := range entries {
@@ -700,9 +813,9 @@ func frontendFailure(err error) frontendError {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return frontendError{http.StatusBadRequest, "上传已取消，请重试"}
 	case errors.Is(err, errJarDiskSpace), errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
-		return frontendError{http.StatusInsufficientStorage, "磁盘空间不足，请清理应用目录所在磁盘后重试"}
+		return frontendError{http.StatusInsufficientStorage, "磁盘空间不足，请清理目标目录所在磁盘后重试"}
 	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM), errors.Is(err, unix.EROFS):
-		return frontendError{http.StatusInternalServerError, "无法写入前端目录，请检查面板运行账号对 <应用目录>/front 的写权限"}
+		return frontendError{http.StatusInternalServerError, "无法写入前端目录，请检查面板运行账号对目标目录的写权限"}
 	default:
 		return frontendError{http.StatusInternalServerError, err.Error()}
 	}

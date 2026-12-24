@@ -80,6 +80,7 @@ const routePath = ref(window.location?.pathname ?? '/')
 const routeSearch = ref(window.location?.search ?? '')
 const fileDirty = ref(false)
 const fileUploading = ref(false)
+const frontendUploading = ref(false)
 const settingsDirty = ref(false)
 const settingsSaving = ref(false)
 let lastRouteURL = routePath.value + routeSearch.value
@@ -218,6 +219,9 @@ function canLeavePage() {
     const warning = 'JAR 上传或校验仍在进行，确定离开？若文件已传完，请稍后核对目标文件。'
     return window.confirm(dirty ? warning + ' 当前页面的修改也会丢失。' : warning)
   }
+  if (frontendUploading.value) {
+    return window.confirm('前端 ZIP 发布仍在进行，确定离开？若文件已传完，服务端可能仍会完成替换，请稍后核对发布目录。')
+  }
   return !dirty || window.confirm('当前页面有未保存的修改，放弃修改？')
 }
 
@@ -256,6 +260,7 @@ function clearSession() {
   fileDirty.value = false
   groups.value = []
   fileUploading.value = false
+  frontendUploading.value = false
   lastGroupResult = ++groupRequestId
   loadingGroups.value = false
   jobSession.abort()
@@ -709,8 +714,13 @@ function focusDockApp(id) {
   else dockActiveId.value = id
 }
 
-function openServiceLogs(service) {
-  openRuntimeDock([service.id])
+function openServiceLogs(service, groupId = '') {
+  const matchedGroup = groups.value.find(group => (group.services ?? []).some(item => item.id === service?.id))
+  const targetGroup = groupId || matchedGroup?.id || service?.groupId || ''
+  const params = new URLSearchParams()
+  if (targetGroup) params.set('group', targetGroup)
+  if (service?.id) params.append('app', service.id)
+  navigate('/logs?' + params)
 }
 
 function openDockInLogs(appId = '') {
@@ -1285,18 +1295,17 @@ onBeforeUnmount(() => {
                           @click="askForAction('restart', { scope: 'service', service })">
                           <UiIcon name="refresh" :size="13" />重启
                         </Button>
-                        <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/logs?group=' + encodeURIComponent(group.id) + '&app=' + encodeURIComponent(service.id)" title="在底部运行现场查看实时日志" @click.exact.prevent="openServiceLogs(service)"><UiIcon name="terminal" :size="15" />日志</a>
+                        <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/logs?group=' + encodeURIComponent(group.id) + '&app=' + encodeURIComponent(service.id)" title="在日志中心查看实时日志（Ctrl/中键在新标签打开）" @click.exact.prevent="openServiceLogs(service, group.id)"><UiIcon name="terminal" :size="15" />日志</a>
                         <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link file-link" :href="'/apps/' + encodeURIComponent(service.id) + '/files'" :title="service.managementMode === 'builtin' ? '项目文件与 JAR' : '项目文件'" @click.exact.prevent="openServiceFiles(service)">
                           <UiIcon name="folder" :size="14" />文件
                         </a>
+                        <Button class="edit-action" variant="ghost" size="sm" :disabled="isBusy(service.id)" title="编辑应用名称、目录、日志路径、端口和访问地址" @click="openEditService(service, group)"><UiIcon name="edit" :size="13" />编辑</Button>
                         <DropdownMenu>
                           <template #trigger>
                             <Button variant="ghost" size="sm" :aria-label="service.name + '更多操作'">更多<UiIcon name="down" :size="12" /></Button>
                           </template>
                           <template #default="{ afterClose }">
-                            <DropdownMenuItem :disabled="isBusy(service.id)" @select="afterClose(() => openEditService(service, group))"><UiIcon name="edit" :size="14" />编辑应用</DropdownMenuItem>
                             <DropdownMenuItem :disabled="isBusy(service.id)" @select="afterClose(() => openLaunchSettings(service))"><UiIcon name="settings" :size="14" />启动配置</DropdownMenuItem>
-                            <DropdownMenuItem @select="afterClose(() => navigate('/logs?group=' + encodeURIComponent(group.id) + '&app=' + encodeURIComponent(service.id)))"><UiIcon name="terminal" :size="14" />在日志中心打开</DropdownMenuItem>
                             <DropdownMenuItem v-if="service.managementMode === 'script'" :disabled="isBusy(service.id)" @select="afterClose(() => askForAction('use-builtin', { scope: 'service', service }))"><UiIcon name="swap" :size="14" />切换为内置管理</DropdownMenuItem>
                             <div class="dropdown-divider" role="separator"></div>
                             <DropdownMenuItem destructive class="remove-menu-item" :disabled="!canRemoveService(service)"
@@ -1326,7 +1335,7 @@ onBeforeUnmount(() => {
             @dirty-change="settingsDirty = $event" @saving-change="settingsSaving = $event" @saved="launchSettingsSaved" />
           <div v-else class="script-settings"><p>该应用由项目脚本管理，启动参数在项目脚本中维护。</p><Button @click="askForAction('use-builtin', { scope: 'service', service: fileService })">切换为内置管理</Button></div>
         </main>
-        <FrontendDeployPage v-else-if="currentPage === 'frontend'" :request="request" />
+        <FrontendDeployPage v-else-if="currentPage === 'frontend'" :request="request" @uploading-change="frontendUploading = $event" @unauthorized="clearSession" />
         <main v-else class="workspace-main" aria-labelledby="workspace-title">应用不存在或已移除。</main>
         <RuntimeDock :open="dockOpen && currentPage === 'apps'" :active="currentPage === 'apps'" :groups="groups" :jobs="jobs"
           :app-ids="dockAppIds" :active-app-id="dockActiveId" :job-id="dockJobId"
