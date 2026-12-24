@@ -4,6 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { computed, reactive, ref } from 'vue'
 import * as domain from '../src/domain.js'
+import * as logWorkspace from '../src/logWorkspace.js'
 import { logSelection } from '../src/domain.js'
 
 // Runs the real `<script setup>` block of LogsPage.vue without a browser. The shared
@@ -13,9 +14,11 @@ function componentState(file, bindings, { props, ...overrides } = {}) {
   const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
   return runInNewContext(`${setup}\n;({ ${bindings} })`, {
     ...domain,
+    ...logWorkspace,
     computed,
     reactive,
     ref,
+    nextTick: callback => callback(),
     watch() {},
     Error,
     AbortController,
@@ -38,7 +41,7 @@ function componentState(file, bindings, { props, ...overrides } = {}) {
 function logsPage(groups, { search = '', href = `http://127.0.0.1/logs${search}` } = {}) {
   const calls = []
   const props = reactive({ groups, request: async () => ({}) })
-  const state = componentState('LogsPage.vue', 'ids, validIds, selected, pruneMissing, toggle, updateURL, pane', {
+  const state = componentState('LogsPage.vue', 'ids, validIds, selected, openIds, openServices, pruneMissing, toggle, updateURL, pane, openApp, closeOpenTab, selectProject, setLayout, activeGroupId, streamTargetIds, trackIds, toggleTrack, applyDefaultRoute', {
     props,
     window: {
       location: { search, href, pathname: '/logs' },
@@ -84,13 +87,13 @@ test('validIds and selected keep only registered applications in address order',
   const { page } = logsPage([{ name: '订单', services: [service('worker'), service('api')] }], {
     search: '?app=api&app=removed&app=worker',
   })
-  assert.deepEqual(page.ids.value, ['api', 'removed', 'worker'])
-  assert.deepEqual(page.validIds.value, ['api', 'worker'])
-  assert.deepEqual(page.selected.value.map(entry => entry.id), ['api', 'worker'])
+  assert.deepEqual([...page.ids.value], ['api', 'removed', 'worker'])
+  assert.deepEqual([...page.validIds.value], ['api', 'worker'])
+  assert.deepEqual(Array.from(page.selected.value, entry => entry.id), ['api', 'worker'])
 
   page.pruneMissing()
-  assert.deepEqual(page.ids.value, ['api', 'worker'])
-  assert.deepEqual(page.selected.value.map(entry => entry.id), ['api', 'worker'])
+  assert.deepEqual([...page.ids.value], ['api', 'worker'])
+  assert.deepEqual(Array.from(page.selected.value, entry => entry.id), ['api', 'worker'])
 })
 
 test('refresh and share addresses are rebuilt from the surviving selection in order', () => {
@@ -109,7 +112,7 @@ test('refresh and share addresses are rebuilt from the surviving selection in or
 test('a stale application list does not erase the selection before it has loaded', () => {
   const { page, calls } = logsPage([], { search: '?app=worker&app=api' })
   page.pruneMissing()
-  assert.deepEqual(page.ids.value, ['worker', 'api'])
+  assert.deepEqual([...page.ids.value], ['worker', 'api'])
   page.updateURL()
   assert.deepEqual(calls, [])
 })
@@ -117,27 +120,32 @@ test('a stale application list does not erase the selection before it has loaded
 test('an application list that arrives later prunes stale ids and keeps valid ones', () => {
   const { page, props } = logsPage([], { search: '?app=worker&app=removed' })
   page.pruneMissing()
-  assert.deepEqual(page.ids.value, ['worker', 'removed'])
+  assert.deepEqual([...page.ids.value], ['worker', 'removed'])
 
   props.groups = [{ name: '订单', services: [service('worker')] }]
-  assert.deepEqual(page.validIds.value, ['worker'])
+  assert.deepEqual([...page.validIds.value], ['worker'])
   page.pruneMissing()
-  assert.deepEqual(page.ids.value, ['worker'])
-  assert.deepEqual(page.selected.value.map(entry => entry.id), ['worker'])
+  assert.deepEqual([...page.ids.value], ['worker'])
+  assert.deepEqual(Array.from(page.selected.value, entry => entry.id), ['worker'])
 })
 
-test('a stale id cannot occupy one of the four pane slots', () => {
-  const services = ['a', 'b', 'c', 'd', 'e'].map(service)
-  const { page } = logsPage([{ name: '订单', services }], { search: '?app=a&app=b&app=c&app=removed' })
-  page.pruneMissing()
-  assert.deepEqual([...page.ids.value], ['a', 'b', 'c'])
+test('open log tabs can exceed four while visible live panes stay within the layout capacity', () => {
+  const services = ['a', 'b', 'c', 'd', 'e', 'f'].map(service)
+  const { page } = logsPage([{ name: '订单', services }], { search: '?layout=grid&app=a&app=b&app=c&app=d' })
 
-  page.toggle('d')
-  assert.deepEqual([...page.ids.value], ['a', 'b', 'c', 'd'])
-  page.toggle('e')
-  assert.deepEqual([...page.ids.value], ['a', 'b', 'c', 'd'])
-  page.toggle('a')
-  assert.deepEqual([...page.ids.value], ['b', 'c', 'd'])
+  page.openApp('e')
+  assert.deepEqual([...page.openIds.value], ['a', 'b', 'c', 'd', 'e'])
+  assert.equal(page.ids.value.length, 4)
+  assert.ok(page.ids.value.includes('e'))
+
+  page.openApp('f')
+  assert.equal(page.openIds.value.length, 6)
+  assert.equal(page.ids.value.length, 4)
+  assert.ok(page.ids.value.includes('f'))
+
+  page.setLayout('single')
+  assert.deepEqual([...page.ids.value], ['f'])
+  assert.equal(page.openIds.value.length, 6)
 })
 
 test('each pane keeps its own archive, pause, wrap, search and problem state', () => {
@@ -248,7 +256,7 @@ test('saving a log path invalidates an in-flight archive response', async () => 
   assert.equal(page.pane('a').truncated, false)
 })
 
-test('live log retention evicts oldest lines at the size limit and resets on snapshot', () => {
+test('live log retention evicts oldest lines and reconnect snapshots extend cache instead of wiping it', () => {
   let stream
   class Source {
     constructor() { stream = this; this.listeners = {} }
@@ -266,8 +274,74 @@ test('live log retention evicts oldest lines at the size limit and resets on sna
   stream.emit('line', { serviceId: 'a', line: 'new' })
   assert.equal(page.pane('a').lines.length, 2000)
   assert.equal(page.pane('a').lines[0], '1')
-  stream.emit('snapshot', { serviceId: 'a', lines: ['fresh'] })
+
+  const tail = [...page.pane('a').lines.slice(-5), 'fresh-1', 'fresh-2']
+  stream.emit('snapshot', { serviceId: 'a', lines: tail })
   stream.emit('line', { serviceId: 'a', line: 'after' })
-  assert.deepEqual([...page.pane('a').lines], ['fresh', 'after'])
-  assert.equal(page.pane('a').lineBytes, ('fresh'.length + 'after'.length) * 2)
+  assert.equal(page.pane('a').lines.length, 2000)
+  assert.equal(page.pane('a').lines.at(-1), 'after')
+  assert.ok(page.pane('a').lines.includes('fresh-2'))
+
+  const before = [...page.pane('a').lines]
+  stream.emit('snapshot', { serviceId: 'a', lines: ['unrelated-snapshot'] })
+  assert.deepEqual([...page.pane('a').lines], before)
+  assert.equal(page.pane('a').gap, true)
+})
+
+test('switching projects keeps global open tabs while each project remembers its panes', () => {
+  const groups = [
+    { id: 'g1', name: '项目一', services: [service('a'), service('b')] },
+    { id: 'g2', name: '项目二', services: [service('c'), service('d')] },
+  ]
+  const { page } = logsPage(groups, { search: '?group=g1&layout=dual&app=a&app=b&tab=a&tab=b' })
+  page.pane('a').filter = 'ERROR'
+  assert.deepEqual([...page.ids.value], ['a', 'b'])
+
+  page.selectProject('g2')
+  assert.equal(page.activeGroupId.value, 'g2')
+  assert.deepEqual([...page.ids.value], ['c', 'd'])
+  assert.deepEqual([...page.openIds.value], ['a', 'b', 'c', 'd'])
+
+  page.selectProject('g1')
+  assert.equal(page.activeGroupId.value, 'g1')
+  assert.deepEqual([...page.ids.value], ['a', 'b'])
+  assert.equal(page.pane('a').filter, 'ERROR')
+})
+
+test('background tracking adds up to four tracked apps beyond the four visible panes', () => {
+  const services = Array.from({ length: 12 }, (_, index) => service('app-' + index))
+  const { page } = logsPage([{ name: '订单', services }], { search: '?layout=grid' })
+  for (const item of services) page.openApp(item.id)
+  assert.equal(page.ids.value.length, 4)
+  assert.equal(page.streamTargetIds.value.length, 4)
+  for (const item of services.slice(4, 9)) page.toggleTrack(item.id)
+  assert.equal(page.trackIds.value.length, 4)
+  assert.equal(page.streamTargetIds.value.length, 8)
+})
+
+test('a saved project that was deleted falls back to a registered project', () => {
+  const groups = [{ id: 'g1', name: '项目一', services: [service('a')] }]
+  const props = reactive({ groups, request: async () => ({}) })
+  const storage = { getItem: () => JSON.stringify({ groupId: 'removed', sessions: {} }) }
+  const page = componentState('LogsPage.vue', 'activeGroupId', {
+    props,
+    window: { location: { search: '', href: 'http://127.0.0.1/logs', pathname: '/logs' }, history: { replaceState() {} }, sessionStorage: storage },
+  })
+  assert.equal(page.activeGroupId.value, 'g1')
+})
+
+test('returning to a bare log address resets a stale project and rewrites the address', () => {
+  const groups = [
+    { id: 'g1', name: '项目一', services: [service('a')] },
+    { id: 'g2', name: '项目二', services: [service('b')] },
+  ]
+  const { page, calls } = logsPage(groups, { search: '?group=g2&app=b' })
+  assert.equal(page.activeGroupId.value, 'g2')
+
+  page.applyDefaultRoute()
+  assert.equal(page.activeGroupId.value, 'g1')
+  assert.deepEqual([...page.ids.value], ['a'])
+  assert.ok(page.openIds.value.includes('a'))
+  page.updateURL()
+  assert.equal(new URL(calls.at(-1)).searchParams.get('group'), 'g1')
 })

@@ -69,7 +69,9 @@ read_state() {
     fi
     if start_time="$(process_start "$pid")"; then
         [[ -z "$saved_start" || "$start_time" == "$saved_start" ]] || return 0
-        if panel_process "$pid"; then
+        if [[ -n "$saved_start" ]]; then
+            state=running
+        elif panel_process "$pid"; then
             state=running
         else
             state=unknown

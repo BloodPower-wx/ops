@@ -1,14 +1,17 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import ActivityPage from './ActivityPage.vue'
 import LogsPage from './LogsPage.vue'
 import TCPMonitorsPage from './TCPMonitorsPage.vue'
 import FilesPage from './FilesPage.vue'
 import InventoryTransfer from './InventoryTransfer.vue'
+import RuntimeDock from './RuntimeDock.vue'
 import LaunchArgsPanel from './LaunchArgsPanel.vue'
 import PanelUpdateDialog from './PanelUpdateDialog.vue'
 import UiIcon from './UiIcon.vue'
 import Alert from './components/ui/Alert.vue'
+import DropdownMenu from './components/ui/DropdownMenu.vue'
+import DropdownMenuItem from './components/ui/DropdownMenuItem.vue'
 import Button from './components/ui/Button.vue'
 import Badge from './components/ui/Badge.vue'
 import Card from './components/ui/Card.vue'
@@ -28,7 +31,7 @@ import TableHead from './components/ui/TableHead.vue'
 import TableHeader from './components/ui/TableHeader.vue'
 import TableRow from './components/ui/TableRow.vue'
 import { buttonVariants } from './components/ui/buttonVariants'
-import { actionLabel, activityJobPath, canDeleteService, canRunAction, formatJobTime, formatStatus, hasAuthenticatedSession, isJobResultUnconfirmed, isTerminalJobState, jobStateLabel, logsPathForServices, serviceRegistrationPayload } from './domain.js'
+import { accessUrlLabel, actionLabel, activityJobPath, canDeleteService, canRunAction, cleanAccessUrl, formatJobTime, formatStatus, hasAuthenticatedSession, isTerminalJobState, serviceRegistrationPayload, serviceUpdatePayload } from './domain.js'
 
 const authenticated = ref(false)
 const checkingSession = ref(true)
@@ -46,7 +49,13 @@ const submittingAction = ref(false)
 const formDialog = ref(null)
 const formBusy = ref(false)
 const formError = ref('')
-const serviceDraft = ref({ id: '', name: '', groupId: '', appDir: '', log: '', rotationMarker: '', port: '' })
+const editingService = ref(null)
+const serviceDraft = ref({ id: '', name: '', groupId: '', appDir: '', log: '', rotationMarker: '', port: '', accessUrl: '' })
+const accessUrlEditingId = ref(null)
+const accessUrlInput = ref('')
+const accessUrlSaving = ref(false)
+const accessUrlError = ref('')
+let accessUrlField = null
 const groupDraft = ref({ id: '', name: '', startMode: 'sequential', services: [] })
 const jobs = ref([])
 const jobsLoading = ref(false)
@@ -61,6 +70,11 @@ const logoutBusy = ref(false)
 const groupFilter = ref('')
 const statusFilter = ref('all')
 const query = ref('')
+const sidebarCollapsed = ref((() => { try { return window.localStorage?.getItem('jarops.sidebarCollapsed') === '1' } catch { return false } })())
+const dockOpen = ref(false)
+const dockAppIds = ref([])
+const dockActiveId = ref('')
+const dockJobId = ref('')
 const routePath = ref(window.location?.pathname ?? '/')
 const routeSearch = ref(window.location?.search ?? '')
 const fileDirty = ref(false)
@@ -96,9 +110,10 @@ const overviewStats = computed(() => {
   const list = scopedServices.value
   const count = state => list.filter(service => serviceState(service) === state).length
   return [
-    { id: 'attention', label: '需要关注', sub: '未就绪或状态未知', value: list.filter(serviceNeedsAttention).length, tone: 'is-danger' },
-    { id: 'running', label: '运行中', sub: '可执行停止或重启', value: count('running'), tone: 'is-running' },
-    { id: 'stopped', label: '已停止', sub: '可执行启动', value: count('stopped'), tone: '' },
+    { id: 'all', label: '全部', value: list.length, tone: '' },
+    { id: 'running', label: '运行中', value: count('running'), tone: 'is-running' },
+    { id: 'stopped', label: '已停止', value: count('stopped'), tone: '' },
+    { id: 'attention', label: '需要关注', value: list.filter(serviceNeedsAttention).length, tone: 'is-danger' },
   ]
 })
 const fileService = computed(() => { const match = /^\/apps\/([^/]+)\/(?:files|settings)$/.exec(routePath.value); return match ? services.value.find(service => service.id === decodeURIComponent(match[1])) : null })
@@ -125,7 +140,7 @@ const serviceActions = [
   { id: 'stop', label: '停止', icon: 'stop' },
   { id: 'restart', label: '重启', icon: 'refresh' },
 ]
-const formTitle = computed(() => ({ group: '新增业务组', 'group-settings': '组设置', service: '新增应用' })[formDialog.value])
+const formTitle = computed(() => formDialog.value === 'service' ? (editingService.value ? '编辑应用' : '新增应用') : ({ group: '新增业务组', 'group-settings': '组设置' })[formDialog.value])
 function matchesStatusFilter(service) {
   if (statusFilter.value === 'all') return true
   if (statusFilter.value === 'attention') return serviceNeedsAttention(service)
@@ -158,11 +173,39 @@ function serviceNeedsAttention(service) {
   return serviceState(service) === 'unknown' || (serviceState(service) === 'running' && service.readiness?.status === 'not_ready')
 }
 
-function selectGroup(id) {
+const logsGroupParam = computed(() => new URLSearchParams(routeSearch.value).get('group') || '')
+
+function openAppsPage(groupId = '') {
   if (currentPage.value !== 'apps' && !navigate('/')) return
-  groupFilter.value = id
+  groupFilter.value = groupId
   statusFilter.value = 'all'
   query.value = ''
+}
+
+function selectGroup(id) {
+  if (currentPage.value === 'logs') {
+    navigate('/logs' + (id ? '?group=' + encodeURIComponent(id) : ''))
+    return
+  }
+  openAppsPage(id)
+}
+
+function openWorkspaceLink(link) {
+  if (link.page === 'apps') { openAppsPage(''); return }
+  if (currentPage.value === link.page) return
+  if (lastRouteURL !== link.path) navigate(link.path)
+}
+
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  try { window.localStorage?.setItem('jarops.sidebarCollapsed', sidebarCollapsed.value ? '1' : '0') } catch { /* optional */ }
+}
+
+let noticeTimer
+function notify(message) {
+  window.clearTimeout?.(noticeTimer)
+  pageNotice.value = message
+  noticeTimer = window.setTimeout(() => { if (pageNotice.value === message) pageNotice.value = '' }, 4000)
 }
 
 function canLeavePage() {
@@ -224,9 +267,13 @@ function clearSession() {
   query.value = ''
   pendingAction.value = null
   formDialog.value = null
+  accessUrlEditingId.value = null
   activeLaunchService.value = null
   updateOpen.value = false
   window.clearInterval(refreshTimer)
+  window.clearTimeout?.(noticeTimer)
+  pageNotice.value = ''
+  dockOpen.value = false
 }
 
 async function request(path, options = {}) {
@@ -439,10 +486,6 @@ function updateJob(job, snapshot) {
   })
 }
 
-function latestServiceJob(id) {
-  return jobs.value.find(job => job.id && jobTargets(job).includes(id))
-}
-
 function serviceJarChangeKey(id) {
   return jobs.value.find(job => job.id && job.finishedAt && jobTargets(job).includes(id))?.id ?? ''
 }
@@ -524,7 +567,7 @@ async function confirmAction() {
     try {
       await request(switching ? `${endpoint}/use-builtin` : endpoint, { method: switching ? 'POST' : 'DELETE' })
       pendingAction.value = null
-      pageNotice.value = switching ? '应用已切换为内置管理。' : action.scope === 'group' ? '业务组登记已删除。' : '应用登记已删除。'
+      notify(switching ? '应用已切换为内置管理。' : action.scope === 'group' ? '业务组登记已删除。' : '应用登记已删除。')
       await refreshGroups()
     } catch (error) {
       action.error = messageFrom(error)
@@ -543,7 +586,7 @@ async function confirmAction() {
     } else if (!fileDirty.value && !settingsDirty.value) {
       if (action.action === 'start' || action.action === 'restart') {
         const targets = action.scope === 'group' ? (action.group.services ?? []) : [action.service]
-        navigate(logsPathForServices(targets.map(service => service.id)))
+        openRuntimeDock(targets.map(service => service.id), job.id)
       } else if (action.action === 'restore-jar') {
         navigate(activityJobPath(job.id))
       }
@@ -645,8 +688,47 @@ async function monitorJob(localJob) {
   }
 }
 
+function openRuntimeDock(ids, jobId = '') {
+  const next = [...new Set((ids ?? []).filter(Boolean))].slice(0, 4)
+  dockAppIds.value = [...next, ...dockAppIds.value.filter(id => !next.includes(id))].slice(0, 4)
+  dockActiveId.value = next[0] || dockActiveId.value || dockAppIds.value[0] || ''
+  dockJobId.value = jobId || ''
+  dockOpen.value = true
+}
+
+function closeDockApp(id) {
+  dockAppIds.value = dockAppIds.value.filter(appId => appId !== id)
+  if (dockActiveId.value === id) dockActiveId.value = dockAppIds.value[0] || ''
+}
+
+function focusDockApp(id) {
+  if (!dockAppIds.value.includes(id)) openRuntimeDock([id], dockJobId.value)
+  else dockActiveId.value = id
+}
+
 function openServiceLogs(service) {
-  navigate('/logs?app=' + encodeURIComponent(service.id))
+  openRuntimeDock([service.id])
+}
+
+function openDockInLogs(appId = '') {
+  const targets = appId ? [appId] : [...dockAppIds.value]
+  if (!targets.length) return
+  const firstGroup = groups.value.find(group => (group.services ?? []).some(service => service.id === targets[0]))
+  const params = new URLSearchParams()
+  if (firstGroup) params.set('group', firstGroup.id)
+  targets.slice(0, 4).forEach(id => params.append('app', id))
+  navigate('/logs?' + params)
+}
+
+function openDockJob(job) {
+  navigate(job?.id ? activityJobPath(job.id) : '/activity')
+}
+
+function syncLogsRoute(path) {
+  const [pathname, search = ''] = path.split('?', 2)
+  const nextSearch = search ? '?' + search : ''
+  if (pathname + nextSearch === routePath.value + routeSearch.value) return
+  updateRoute(pathname, nextSearch)
 }
 
 function openServiceFiles(service) {
@@ -669,7 +751,7 @@ function launchSettingsSaved() {
   settingsDirty.value = false
   activeLaunchService.value = null
   navigate('/')
-  pageNotice.value = '启动参数已保存，下次启动或重启时生效。'
+  notify('启动参数已保存，下次启动或重启时生效。')
 }
 
 function canRemoveService(service) {
@@ -678,7 +760,7 @@ function canRemoveService(service) {
 
 async function inventoryImported(result) {
   await refreshGroups()
-  pageNotice.value = `导入完成，新增 ${result.addedGroups} 个业务组、${result.addedServices} 个应用，跳过 ${result.skippedServices} 个相同应用${result.conflicts?.length ? `、${result.conflicts.length} 个冲突项` : ''}。`
+  notify(`导入完成，新增 ${result.addedGroups} 个业务组、${result.addedServices} 个应用，跳过 ${result.skippedServices} 个相同应用${result.conflicts?.length ? `、${result.conflicts.length} 个冲突项` : ''}。`)
 }
 
 function openCreateGroup() {
@@ -703,6 +785,7 @@ function moveGroupService(index, direction) {
 
 function openCreateService(groupId = selectedGroup.value?.id ?? groups.value[0]?.id ?? '') {
   formError.value = ''
+  editingService.value = null
   serviceDraft.value = {
     id: '',
     name: '',
@@ -711,8 +794,83 @@ function openCreateService(groupId = selectedGroup.value?.id ?? groups.value[0]?
     log: '',
     rotationMarker: '',
     port: '',
+    accessUrl: '',
   }
   formDialog.value = 'service'
+}
+
+function openEditService(service, group) {
+  formError.value = ''
+  editingService.value = service
+  serviceDraft.value = {
+    id: service.id,
+    name: service.name,
+    groupId: group?.id ?? '',
+    appDir: service.appDir ?? '',
+    log: service.log ?? '',
+    rotationMarker: service.rotationMarker ?? '',
+    port: service.configuredPort ?? '',
+    accessUrl: service.accessUrl ?? '',
+  }
+  formDialog.value = 'service'
+}
+
+function startEditAccessUrl(service) {
+  accessUrlEditingId.value = service.id
+  accessUrlInput.value = service.accessUrl ?? ''
+  accessUrlError.value = ''
+  void nextTick(() => accessUrlField?.focus())
+}
+
+function cancelEditAccessUrl() {
+  if (accessUrlSaving.value) return
+  accessUrlEditingId.value = null
+  accessUrlError.value = ''
+}
+
+async function saveAccessUrl(service, group) {
+  if (accessUrlSaving.value) return
+  let value
+  try {
+    value = cleanAccessUrl(accessUrlInput.value)
+  } catch (error) {
+    accessUrlError.value = messageFrom(error)
+    accessUrlField?.focus()
+    return
+  }
+  if (value === (service.accessUrl ?? '')) {
+    accessUrlEditingId.value = null
+    return
+  }
+  accessUrlSaving.value = true
+  accessUrlError.value = ''
+  try {
+    await request(`/api/services/${encodeURIComponent(service.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(serviceUpdatePayload({
+        name: service.name,
+        groupId: group.id,
+        appDir: service.appDir ?? '',
+        log: service.log ?? '',
+        rotationMarker: service.rotationMarker ?? '',
+        port: service.configuredPort ?? '',
+        accessUrl: value,
+      })),
+    })
+    service.accessUrl = value
+    accessUrlEditingId.value = null
+    notify(value ? '访问地址已保存。' : '访问地址已清除。')
+  } catch (error) {
+    accessUrlError.value = messageFrom(error)
+  } finally {
+    accessUrlSaving.value = false
+  }
+}
+
+function closeForm() {
+  if (formBusy.value) return
+  formDialog.value = null
+  editingService.value = null
 }
 
 async function submitForm() {
@@ -734,6 +892,11 @@ async function submitForm() {
     endpoint = '/api/groups'
     body = { id: draft.id.trim(), name: draft.name.trim(), startMode: draft.startMode }
     notice = '业务组已添加。'
+  } else if (editingService.value) {
+    endpoint = `/api/services/${encodeURIComponent(editingService.value.id)}`
+    method = 'PUT'
+    body = serviceUpdatePayload(serviceDraft.value)
+    notice = '应用信息已保存。'
   } else {
     body = serviceRegistrationPayload(serviceDraft.value)
     notice = '应用已添加。'
@@ -743,7 +906,8 @@ async function submitForm() {
     await request(endpoint, { method, body: JSON.stringify(body) })
     await refreshGroups()
     formDialog.value = null
-    pageNotice.value = notice
+    editingService.value = null
+    notify(notice)
   } catch (error) {
     formError.value = messageFrom(error)
   } finally {
@@ -844,16 +1008,16 @@ onBeforeUnmount(() => {
       </aside>
     </main>
 
-    <div v-else class="workspace">
+    <div v-else class="workspace" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'dock-open': dockOpen && currentPage === 'apps' }">
       <aside class="sidebar" aria-label="控制台导航">
-        <button type="button" class="brand sidebar-brand" @click="selectGroup('')">
+        <button type="button" class="brand sidebar-brand" :title="sidebarCollapsed ? 'JAR Ops 应用管理' : undefined" @click="openAppsPage('')">
           <span class="brand-mark"><UiIcon name="logo" :size="22" /></span>
           <div><strong>JAR Ops</strong><span>运维控制台</span></div>
         </button>
         <nav class="workspace-nav" aria-label="工作区">
           <a v-for="link in workspaceLinks" :key="link.page" :href="link.path" class="nav-item"
-            :aria-current="currentPage === link.page ? 'page' : undefined"
-            @click.exact.prevent="link.page === 'apps' ? selectGroup('') : lastRouteURL !== link.path && navigate(link.path)">
+            :aria-current="currentPage === link.page ? 'page' : undefined" :title="sidebarCollapsed ? link.label : undefined"
+            @click.exact.prevent="openWorkspaceLink(link)">
             <UiIcon :name="link.icon" :size="17" /><span>{{ link.label }}</span>
             <template v-if="link.page === 'activity' && activeJobCount">
               <span class="nav-count active-count" aria-hidden="true">{{ activeJobCount }}</span>
@@ -869,7 +1033,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <button v-for="group in groups" :key="group.id" type="button" class="nav-item nav-group"
-            :aria-pressed="currentPage === 'apps' && groupFilter === group.id" @click="selectGroup(group.id)">
+            :aria-pressed="(currentPage === 'apps' && groupFilter === group.id) || (currentPage === 'logs' && logsGroupParam === group.id)"
+            :title="sidebarCollapsed ? group.name + '（日志）' : (currentPage === 'logs' ? '在日志中心查看 ' + group.name : undefined)" @click="selectGroup(group.id)">
             <UiIcon name="folder" :size="17" /><span>{{ group.name }}</span><span class="nav-count">{{ group.services?.length ?? 0 }}</span>
           </button>
           <p v-if="!groups.length" class="nav-empty">暂无业务组</p>
@@ -888,6 +1053,10 @@ onBeforeUnmount(() => {
 
       <div class="workspace-body">
         <header class="workspace-topbar">
+          <Button variant="ghost" size="icon" class="sidebar-toggle shrink-0" :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+            :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" @click="toggleSidebar">
+            <UiIcon name="chevron" :size="17" :style="{ transform: sidebarCollapsed ? 'none' : 'rotate(180deg)' }" />
+          </Button>
           <div class="breadcrumb">
             <template v-if="currentPage === 'apps'">
               <span>工作区</span>
@@ -921,9 +1090,9 @@ onBeforeUnmount(() => {
 
         <main v-if="currentPage === 'apps'" class="workspace-main apps-main" aria-labelledby="workspace-title">
           <div class="apps-page-head">
-            <div class="min-w-0">
-              <h1 id="workspace-title" class="text-xl font-semibold tracking-tight text-foreground">{{ appsHeaderTitle }}</h1>
-              <p class="mt-1 text-sm text-muted-foreground">{{ appsHeaderSummary }}</p>
+            <div class="apps-title-line min-w-0">
+              <h1 id="workspace-title" class="text-lg font-semibold tracking-tight text-foreground">{{ appsHeaderTitle }}</h1>
+              <span class="apps-head-summary">{{ appsHeaderSummary }}</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <InventoryTransfer :request="request" :groups="groups" @imported="inventoryImported" />
@@ -949,24 +1118,14 @@ onBeforeUnmount(() => {
             </div>
           </Alert>
 
-          <section v-if="groups.length" class="overview-strip" aria-label="应用状态概览">
-            <div class="overview-intro">
-              <strong>状态概览</strong>
-              <small>{{ selectedGroup ? selectedGroup.name : groups.length + ' 个业务组' }} · {{ scopedServices.length }} 个应用</small>
-            </div>
-            <button v-for="item in overviewStats" :key="item.id" type="button" class="overview-item"
-              :class="[item.tone, { 'has-zero': item.value === 0 }]" :aria-pressed="statusFilter === item.id"
-              @click="statusFilter = statusFilter === item.id ? 'all' : item.id">
-              <span class="overview-num">{{ item.value }}</span>
-              <span class="overview-text"><span class="overview-label">{{ item.label }}</span><span class="overview-sub">{{ item.sub }}</span></span>
-            </button>
-          </section>
-
           <section aria-labelledby="inventory-title">
             <Card class="inventory gap-0 overflow-hidden py-0">
               <h2 id="inventory-title" class="sr-only">应用列表</h2>
               <div class="inventory-toolbar">
-                <span class="toolbar-title">应用列表</span>
+                <div v-if="groups.length" class="status-filters apps-status-pills" role="group" aria-label="按运行状态筛选">
+                  <Button v-for="item in overviewStats" :key="item.id" variant="ghost" size="sm" :class="'filter-' + item.id"
+                    :aria-pressed="statusFilter === item.id" @click="statusFilter = item.id">{{ item.label }} <span>{{ item.value }}</span></Button>
+                </div>
                 <div class="inventory-filters">
                   <Button v-if="query || statusFilter !== 'all'" variant="ghost" size="sm" @click="query = ''; statusFilter = 'all'">清除筛选</Button>
                   <label class="search-field">
@@ -1012,17 +1171,21 @@ onBeforeUnmount(() => {
                 <Button variant="outline" @click="query = ''; statusFilter = 'all'">清除筛选</Button>
               </div>
               <Table v-else class="application-table">
-                <colgroup><col class="column-app" /><col class="column-status" /><col /></colgroup>
+                <colgroup><col class="column-app" /><col class="column-id" /><col class="column-status" /><col class="column-pid" /><col class="column-port" /><col class="column-access" /><col class="column-actions" /></colgroup>
                 <TableHeader>
                   <TableRow>
                     <TableHead scope="col">应用</TableHead>
+                    <TableHead scope="col">应用 ID</TableHead>
                     <TableHead scope="col">运行状态</TableHead>
-                    <TableHead scope="col">操作</TableHead>
+                    <TableHead scope="col">PID</TableHead>
+                    <TableHead scope="col">端口</TableHead>
+                    <TableHead scope="col">访问地址</TableHead>
+                    <TableHead scope="col" class="action-column">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody v-for="{ group, items } in visibleGroups" :key="group.id">
                   <TableRow class="group-row">
-                    <TableHead colspan="3" scope="rowgroup">
+                    <TableHead colspan="7" scope="rowgroup">
                       <div class="group-bar">
                         <div class="group-name"><UiIcon name="folder" :size="18" /><strong :title="group.name">{{ group.name }}</strong>
                           <span>{{ items.length === group.services?.length ? items.length : items.length + ' / ' + (group.services?.length ?? 0) }} 个应用</span>
@@ -1046,31 +1209,62 @@ onBeforeUnmount(() => {
                       </div>
                     </TableHead>
                   </TableRow>
-                  <TableRow v-if="!items.length" class="group-empty-row"><TableCell colspan="3">该业务组暂无应用</TableCell></TableRow>
+                  <TableRow v-if="!items.length" class="group-empty-row"><TableCell colspan="7">该业务组暂无应用</TableCell></TableRow>
                   <TableRow v-for="{ service, position, action } in items" :key="service.id" class="app-row">
                     <TableHead scope="row" class="app-cell">
                       <div class="app-identity">
                         <span v-if="group.startMode === 'sequential'" class="app-order" :aria-label="'启动顺序 ' + position">{{ position }}</span>
                         <UiIcon v-else class="app-row-icon" name="box" :size="17" />
-                        <div><strong :title="service.name">{{ service.name }}</strong><code :title="service.id">{{ service.id }}</code><small v-if="service.managementMode === 'script'">项目脚本</small></div>
+                        <div><strong :title="service.name">{{ service.name }}</strong><small v-if="service.managementMode === 'script'">项目脚本</small></div>
                       </div>
                     </TableHead>
+                    <TableCell class="id-cell"><code class="app-id" :title="service.id">{{ service.id }}</code></TableCell>
                     <TableCell class="state-cell">
                       <div class="app-status-line">
                         <Badge v-if="isBusy(service.id)" class="state-badge state-busy"><span class="spinner"></span>执行中</Badge>
                         <Badge v-else class="state-badge" :class="'state-' + serviceState(service)"><i></i>{{ formatStatus(serviceState(service)) }}</Badge>
-                        <small v-if="service.pid" class="pid-label" :title="'进程号 ' + service.pid">PID {{ service.pid }}</small>
-                        <small v-if="service.port" class="port-label" :title="'监听端口 ' + service.port">端口 {{ service.port }}</small>
                         <span v-if="service.readiness && serviceState(service) === 'running'" class="app-readiness-inline" :class="'readiness-' + service.readiness.status"
                           :title="service.readiness.reason || (service.readiness.checkedAt ? '检查于 ' + formatTime(service.readiness.checkedAt) : undefined)">
                           {{ readinessLabels[service.readiness.status] || readinessLabels.unknown }}<template v-if="service.readiness.status === 'not_ready' && service.readiness.reason"> · {{ service.readiness.reason }}</template>
                         </span>
                       </div>
                       <small v-if="rowBlockedReason(service)" :id="rowBlockedReasonId(service)" class="field-hint app-blocked-reason">{{ rowBlockedReason(service) }}</small>
-                      <a v-if="latestServiceJob(service.id)" class="app-job-link" :href="activityJobPath(latestServiceJob(service.id).id)"
-                        @click.exact.prevent="navigate(activityJobPath(latestServiceJob(service.id).id))">
-                        最近操作 · {{ jobStateLabel(latestServiceJob(service.id).status, isJobResultUnconfirmed(latestServiceJob(service.id))) }}
-                      </a>
+                    </TableCell>
+                    <TableCell class="pid-cell">
+                      <span v-if="service.pid" class="pid-label" :title="'进程号 ' + service.pid">{{ service.pid }}</span>
+                      <span v-else class="cell-empty">—</span>
+                    </TableCell>
+                    <TableCell class="port-cell">
+                      <span v-if="service.port" class="port-label" :title="'监听端口 ' + service.port">{{ service.port }}</span>
+                      <span v-else class="cell-empty">—</span>
+                    </TableCell>
+                    <TableCell class="access-cell">
+                      <div v-if="accessUrlEditingId === service.id" class="access-url-editor">
+                        <div class="access-url-editor-row">
+                          <input :ref="el => { accessUrlField = el }" v-model="accessUrlInput" type="url" class="access-url-input"
+                            placeholder="http:// 或 https://" autocomplete="off" aria-label="访问地址" :disabled="accessUrlSaving"
+                            @keydown.enter.prevent="saveAccessUrl(service, group)" @keydown.esc.prevent="cancelEditAccessUrl" />
+                          <Button variant="outline" size="icon-sm" class="access-save-btn" :disabled="accessUrlSaving" title="保存访问地址" aria-label="保存访问地址" @click="saveAccessUrl(service, group)">
+                            <UiIcon name="check" :size="14" />
+                          </Button>
+                          <Button variant="ghost" size="icon-sm" class="access-cancel-btn" :disabled="accessUrlSaving" title="取消" aria-label="取消编辑访问地址" @click="cancelEditAccessUrl">
+                            <UiIcon name="close" :size="14" />
+                          </Button>
+                        </div>
+                        <small v-if="accessUrlError" class="access-url-error" role="alert">{{ accessUrlError }}</small>
+                      </div>
+                      <div v-else-if="service.accessUrl" class="access-url-display">
+                        <a class="access-url-link" :href="service.accessUrl" target="_blank" rel="noopener noreferrer" :title="service.accessUrl + '（新标签页打开）'">
+                          <UiIcon name="external" :size="13" /><span>{{ accessUrlLabel(service.accessUrl) }}</span>
+                        </a>
+                        <Button variant="ghost" size="icon-sm" class="access-edit-btn" :disabled="isBusy(service.id)"
+                          title="修改访问地址" :aria-label="'修改 ' + service.name + ' 的访问地址'" @click="startEditAccessUrl(service)">
+                          <UiIcon name="edit" :size="13" />
+                        </Button>
+                      </div>
+                      <Button v-else variant="ghost" size="sm" class="access-add-btn" :disabled="isBusy(service.id)" @click="startEditAccessUrl(service)">
+                        <UiIcon name="plus" :size="13" />添加链接
+                      </Button>
                     </TableCell>
                     <TableCell class="action-cell">
                       <div class="row-actions" role="group" :aria-label="service.name + '操作'" :aria-describedby="rowBlockedReasonId(service)">
@@ -1078,28 +1272,34 @@ onBeforeUnmount(() => {
                           @click="askForAction(action.id, { scope: 'service', service })">
                           <UiIcon :name="action.icon" :size="14" />{{ action.label }}
                         </Button>
+                        <Button v-else class="lifecycle-action" variant="outline" size="sm" disabled
+                          :title="actionDisabledReason(service, serviceState(service) === 'running' ? 'stop' : 'start')">
+                          <UiIcon :name="serviceState(service) === 'running' ? 'stop' : 'play'" :size="13" />{{ serviceState(service) === 'running' ? '停止' : '启动' }}
+                        </Button>
                         <Button class="restart-action" variant="ghost" size="sm"
                           :disabled="!canRunServiceAction(service, 'restart')"
                           :title="canRunServiceAction(service, 'restart') ? undefined : actionDisabledReason(service, 'restart')"
                           @click="askForAction('restart', { scope: 'service', service })">
                           <UiIcon name="refresh" :size="13" />重启
                         </Button>
-                        <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/logs?app=' + encodeURIComponent(service.id)" @click.exact.prevent="openServiceLogs(service)"><UiIcon name="terminal" :size="15" />日志</a>
-                        <Button variant="ghost" size="sm" :disabled="isBusy(service.id)" @click="openLaunchSettings(service)">
-                          <UiIcon name="settings" :size="15" />启动配置
-                        </Button>
-                        <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/apps/' + encodeURIComponent(service.id) + '/files'" @click.exact.prevent="openServiceFiles(service)">
-                          <UiIcon name="folder" :size="15" />{{ service.managementMode === 'builtin' ? '项目文件与 JAR' : '项目文件' }}
+                        <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link" :href="'/logs?group=' + encodeURIComponent(group.id) + '&app=' + encodeURIComponent(service.id)" title="在底部运行现场查看实时日志" @click.exact.prevent="openServiceLogs(service)"><UiIcon name="terminal" :size="15" />日志</a>
+                        <a :class="buttonVariants({ variant: 'ghost', size: 'sm' })" class="log-link file-link" :href="'/apps/' + encodeURIComponent(service.id) + '/files'" :title="service.managementMode === 'builtin' ? '项目文件与 JAR' : '项目文件'" @click.exact.prevent="openServiceFiles(service)">
+                          <UiIcon name="folder" :size="14" />文件
                         </a>
-                        <Button v-if="service.managementMode === 'script'" variant="ghost" size="sm" :disabled="isBusy(service.id)"
-                          @click="askForAction('use-builtin', { scope: 'service', service })">
-                          <UiIcon name="swap" :size="15" />切换为内置管理
-                        </Button>
-                        <Button variant="ghost" size="sm" class="remove-action" :disabled="!canRemoveService(service)"
-                          :title="canRemoveService(service) ? undefined : isBusy(service.id) ? '应用正在执行任务' : '请先停止应用再移除登记'"
-                          @click="askDeleteService(service)">
-                          <UiIcon name="trash" :size="15" />移除登记
-                        </Button>
+                        <DropdownMenu>
+                          <template #trigger>
+                            <Button variant="ghost" size="sm" :aria-label="service.name + '更多操作'">更多<UiIcon name="down" :size="12" /></Button>
+                          </template>
+                          <template #default="{ afterClose }">
+                            <DropdownMenuItem :disabled="isBusy(service.id)" @select="afterClose(() => openEditService(service, group))"><UiIcon name="edit" :size="14" />编辑应用</DropdownMenuItem>
+                            <DropdownMenuItem :disabled="isBusy(service.id)" @select="afterClose(() => openLaunchSettings(service))"><UiIcon name="settings" :size="14" />启动配置</DropdownMenuItem>
+                            <DropdownMenuItem @select="afterClose(() => navigate('/logs?group=' + encodeURIComponent(group.id) + '&app=' + encodeURIComponent(service.id)))"><UiIcon name="terminal" :size="14" />在日志中心打开</DropdownMenuItem>
+                            <DropdownMenuItem v-if="service.managementMode === 'script'" :disabled="isBusy(service.id)" @select="afterClose(() => askForAction('use-builtin', { scope: 'service', service }))"><UiIcon name="swap" :size="14" />切换为内置管理</DropdownMenuItem>
+                            <div class="dropdown-divider" role="separator"></div>
+                            <DropdownMenuItem destructive class="remove-menu-item" :disabled="!canRemoveService(service)"
+                              @select="afterClose(() => { if (canRemoveService(service)) askDeleteService(service) })"><UiIcon name="trash" :size="14" />移除登记</DropdownMenuItem>
+                          </template>
+                        </DropdownMenu>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -1112,7 +1312,7 @@ onBeforeUnmount(() => {
         <ActivityPage v-else-if="currentPage === 'activity'" :jobs="jobs" :service-names="serviceNames"
           :selected-job-id="selectedJobId" :loading="jobsLoading" :error="jobsError"
           @navigate="navigate" @refresh="restoreJobs" />
-        <LogsPage v-else-if="currentPage === 'logs'" :groups="groups" :request="request" @settings-saved="refreshGroups({ quiet: true })" />
+        <LogsPage v-else-if="currentPage === 'logs'" :groups="groups" :request="request" :route-search="routeSearch" @settings-saved="refreshGroups({ quiet: true })" @route-sync="syncLogsRoute" />
         <TCPMonitorsPage v-else-if="currentPage === 'tcp-monitors'" :request="request" />
         <FilesPage v-else-if="currentPage === 'files' && fileService" :key="fileService.id" :service="fileService" :request="request"
           :service-busy="isBusy(fileService.id)" :jar-change-key="serviceJarChangeKey(fileService.id)" :restart="restartUploadedJar"
@@ -1124,6 +1324,10 @@ onBeforeUnmount(() => {
           <div v-else class="script-settings"><p>该应用由项目脚本管理，启动参数在项目脚本中维护。</p><Button @click="askForAction('use-builtin', { scope: 'service', service: fileService })">切换为内置管理</Button></div>
         </main>
         <main v-else class="workspace-main" aria-labelledby="workspace-title">应用不存在或已移除。</main>
+        <RuntimeDock :open="dockOpen && currentPage === 'apps'" :active="currentPage === 'apps'" :groups="groups" :jobs="jobs"
+          :app-ids="dockAppIds" :active-app-id="dockActiveId" :job-id="dockJobId"
+          @close="dockOpen = false" @close-app="closeDockApp" @focus-app="dockActiveId = $event" @open-app="focusDockApp"
+          @select-job="dockJobId = $event" @open-logs="openDockInLogs" @open-job="openDockJob" />
       </div>
     </div>
 
@@ -1176,14 +1380,16 @@ onBeforeUnmount(() => {
       </DialogContent>
     </Dialog>
 
-    <Dialog :open="Boolean(formDialog)" @update:open="value => { if (!value && !formBusy) formDialog = null }">
+    <Dialog :open="Boolean(formDialog)" @update:open="value => { if (!value) closeForm() }">
       <DialogContent v-if="formDialog" :busy="formBusy" size="lg">
         <DialogHeader>
           <div class="flex items-start gap-3 pr-10">
             <span class="modal-icon"><UiIcon :name="formDialog === 'service' ? 'box' : 'folder'" :size="22" /></span>
             <div class="min-w-0">
               <DialogTitle class="text-lg font-semibold leading-6">{{ formTitle }}</DialogTitle>
-              <DialogDescription v-if="formDialog === 'service'" class="mt-1 text-sm text-muted-foreground">填写应用在 Linux 服务器上的目录和日志路径。</DialogDescription>
+              <DialogDescription v-if="formDialog === 'service'" class="mt-1 text-sm text-muted-foreground">
+                {{ editingService ? '修改应用名称、所属业务组、目录、日志路径、端口和访问地址。' : '填写应用在 Linux 服务器上的目录和日志路径。' }}
+              </DialogDescription>
               <DialogDescription v-else-if="formDialog === 'group-settings'" class="mt-1 text-sm text-muted-foreground">{{ groupDraft.name }}</DialogDescription>
             </div>
           </div>
@@ -1234,7 +1440,8 @@ onBeforeUnmount(() => {
               </div>
               <div class="grid gap-2">
                 <Label for="new-service-id">应用 ID</Label>
-                <Input id="new-service-id" v-model="serviceDraft.id" autocomplete="off" placeholder="例如：orders-api" required />
+                <Input id="new-service-id" v-model="serviceDraft.id" autocomplete="off" placeholder="例如：orders-api" required :disabled="Boolean(editingService)" />
+                <p v-if="editingService" class="text-xs text-muted-foreground">应用 ID 创建后不可修改。</p>
               </div>
             </div>
             <div class="grid gap-2">
@@ -1244,23 +1451,33 @@ onBeforeUnmount(() => {
                 <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
               </NativeSelect>
             </div>
-            <div class="grid gap-2">
+            <div v-if="!editingService || editingService.managementMode === 'builtin'" class="grid gap-2">
               <Label for="new-service-directory">应用目录</Label>
               <Input id="new-service-directory" v-model="serviceDraft.appDir" class="path-input font-mono" autocomplete="off"
                 placeholder="/srv/orders/api" aria-describedby="directory-hint" required />
               <p id="directory-hint" class="text-xs text-muted-foreground">放好 <code>config/</code>。JAR 可以放在应用目录或其 <code>lib/</code> 子目录。</p>
             </div>
+            <div v-else class="grid gap-2">
+              <Label>应用目录</Label>
+              <p class="text-sm text-muted-foreground"><code>{{ serviceDraft.appDir || '—' }}</code></p>
+              <p class="text-xs text-muted-foreground">项目脚本管理的应用，应用目录由启动脚本位置决定，不在此处修改。</p>
+            </div>
             <div class="grid gap-2">
-              <Label for="new-service-log">日志文件路径（可选）</Label>
-              <Input id="new-service-log" v-model="serviceDraft.log" class="path-input font-mono" autocomplete="off" placeholder="留空时使用脚本日志"
-                aria-describedby="new-service-log-hint" />
-              <p id="new-service-log-hint" class="text-xs text-muted-foreground">默认读取应用目录下的 <code>logs/&lt;JAR 文件名去掉 .jar&gt;.log</code>。应用自己写到其他文件时，填写其实际路径。</p>
+              <Label for="new-service-log">日志文件路径</Label>
+              <Input id="new-service-log" v-model="serviceDraft.log" class="path-input font-mono" autocomplete="off"
+                placeholder="内置应用留空时使用脚本日志" aria-describedby="new-service-log-hint" :required="Boolean(editingService) && editingService.managementMode === 'script'" />
+              <p id="new-service-log-hint" class="text-xs text-muted-foreground">内置应用可留空，默认读取应用目录下的 <code>logs/&lt;JAR 文件名去掉 .jar&gt;.log</code>。应用自己写到其他文件时，填写其实际路径。</p>
             </div>
             <div class="grid gap-2">
               <Label for="new-service-port">端口（可选）</Label>
               <Input id="new-service-port" v-model="serviceDraft.port" inputmode="numeric" pattern="[0-9]{1,5}" title="1-65535 的数字" autocomplete="off" placeholder="例如：8080"
                 aria-describedby="new-service-port-hint" />
-              <p id="new-service-port-hint" class="text-xs text-muted-foreground">应用列表会显示监听端口。内置管理优先读取 <code>config/.env</code> 的 <code>APP_PORT</code>，未配置时显示这里填写的端口。</p>
+              <p id="new-service-port-hint" class="text-xs text-muted-foreground">列表会优先显示进程实际监听的端口；应用未运行或检测不到时，显示这里填写的端口（内置管理也会读取 <code>config/.env</code> 的 <code>APP_PORT</code>）。</p>
+            </div>
+            <div class="grid gap-2">
+              <Label for="new-service-access-url">访问地址（可选）</Label>
+              <Input id="new-service-access-url" v-model="serviceDraft.accessUrl" type="url" autocomplete="off" placeholder="例如：http://192.168.1.10:8080/admin" aria-describedby="new-service-access-url-hint" />
+              <p id="new-service-access-url-hint" class="text-xs text-muted-foreground">填写后在应用列表的「访问地址」列可直接点击，在新标签页打开；也可以在列表里直接添加或修改。</p>
             </div>
             <details class="form-advanced">
               <summary>日志归档设置 <span>可选</span></summary>
@@ -1273,11 +1490,11 @@ onBeforeUnmount(() => {
           </template>
           <p v-if="formError" class="text-sm text-destructive" role="alert">{{ formError }}</p>
           <DialogFooter class="mt-2">
-            <Button variant="outline" :disabled="formBusy" @click="formDialog = null">取消</Button>
-            <Button type="submit" :disabled="formBusy">{{ formBusy ? '正在保存…' : formDialog === 'group-settings' ? '保存设置' : '添加' }}</Button>
+            <Button variant="outline" :disabled="formBusy" @click="closeForm">取消</Button>
+            <Button type="submit" :disabled="formBusy">{{ formBusy ? '正在保存…' : formDialog === 'group-settings' || editingService ? '保存' : '添加' }}</Button>
           </DialogFooter>
         </form>
-        <Button variant="ghost" size="icon-sm" class="absolute right-4 top-4" aria-label="关闭表单" :disabled="formBusy" @click="formDialog = null">
+        <Button variant="ghost" size="icon-sm" class="absolute right-4 top-4" aria-label="关闭表单" :disabled="formBusy" @click="closeForm">
           <UiIcon name="close" :size="16" />
         </Button>
       </DialogContent>

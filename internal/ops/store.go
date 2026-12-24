@@ -40,6 +40,17 @@ type ServiceInput struct {
 	Log            string `json:"log"`
 	RotationMarker string `json:"rotationMarker"`
 	Port           string `json:"port"`
+	AccessURL      string `json:"accessUrl"`
+}
+
+type ServiceUpdate struct {
+	Name           string `json:"name"`
+	GroupID        string `json:"groupId"`
+	AppDir         string `json:"appDir"`
+	Log            string `json:"log"`
+	RotationMarker string `json:"rotationMarker"`
+	Port           string `json:"port"`
+	AccessURL      string `json:"accessUrl"`
 }
 
 type LogSettings struct {
@@ -126,10 +137,10 @@ func (r *Repository) migrate() error {
 	if err := r.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read SQLite schema version: %w", err)
 	}
-	if version > 7 {
-		return fmt.Errorf("database schema version %d is newer than supported version 7", version)
+	if version > 8 {
+		return fmt.Errorf("database schema version %d is newer than supported version 8", version)
 	}
-	if version == 7 {
+	if version == 8 {
 		return nil
 	}
 	tx, err := r.db.Begin()
@@ -186,20 +197,23 @@ func (r *Repository) migrate() error {
 		)`)
 	}
 	if version < 7 {
-		statements = append(statements, `ALTER TABLE services ADD COLUMN port TEXT NOT NULL DEFAULT ''`)
+		statements = append(statements,
+			`ALTER TABLE services ADD COLUMN port TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE jar_launches (
+				service_id TEXT PRIMARY KEY REFERENCES services(id) ON DELETE CASCADE,
+				app_dir TEXT NOT NULL,
+				path TEXT NOT NULL,
+				sha256 TEXT NOT NULL,
+				confirmed_at INTEGER NOT NULL,
+				pid INTEGER NOT NULL,
+				process_identity TEXT NOT NULL
+			)`,
+		)
 	}
-	statements = append(statements,
-		`CREATE TABLE jar_launches (
-			service_id TEXT PRIMARY KEY REFERENCES services(id) ON DELETE CASCADE,
-			app_dir TEXT NOT NULL,
-			path TEXT NOT NULL,
-			sha256 TEXT NOT NULL,
-			confirmed_at INTEGER NOT NULL,
-			pid INTEGER NOT NULL,
-			process_identity TEXT NOT NULL
-		)`,
-		`PRAGMA user_version = 7`,
-	)
+	if version < 8 {
+		statements = append(statements, `ALTER TABLE services ADD COLUMN access_url TEXT NOT NULL DEFAULT ''`)
+	}
+	statements = append(statements, `PRAGMA user_version = 8`)
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("apply database migration: %w", err)
@@ -237,7 +251,7 @@ func (r *Repository) Inventory() (Config, error) {
 	}
 
 	services := make([]Service, 0)
-	serviceRows, err := r.db.Query(`SELECT s.id, s.group_id, s.name, s.script, s.app_dir, s.log, s.rotation_marker, s.port, s.launch_args
+	serviceRows, err := r.db.Query(`SELECT s.id, s.group_id, s.name, s.script, s.app_dir, s.log, s.rotation_marker, s.port, s.access_url, s.launch_args
 		FROM services s JOIN groups g ON g.id = s.group_id
 		ORDER BY g.sort_order, s.sort_order, s.id`)
 	if err != nil {
@@ -246,7 +260,7 @@ func (r *Repository) Inventory() (Config, error) {
 	for serviceRows.Next() {
 		var service Service
 		var launchArgs string
-		if err := serviceRows.Scan(&service.ID, &service.GroupID, &service.Name, &service.Script, &service.AppDir, &service.Log, &service.RotationMarker, &service.Port, &launchArgs); err != nil {
+		if err := serviceRows.Scan(&service.ID, &service.GroupID, &service.Name, &service.Script, &service.AppDir, &service.Log, &service.RotationMarker, &service.Port, &service.AccessURL, &launchArgs); err != nil {
 			_ = serviceRows.Close()
 			return Config{}, fmt.Errorf("read service: %w", err)
 		}
@@ -448,13 +462,91 @@ func (r *Repository) CreateService(input ServiceInput) error {
 	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM services WHERE group_id = ?", input.GroupID).Scan(&order); err != nil {
 		return fmt.Errorf("allocate service order: %w", err)
 	}
-	_, err = tx.Exec(`INSERT INTO services(id, group_id, name, script, app_dir, log, rotation_marker, port, sort_order)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`, input.ID, input.GroupID, strings.TrimSpace(input.Name), input.Script, input.AppDir, filepath.Clean(input.Log), cleanOptional(input.RotationMarker), input.Port, order)
+	accessURL, err := cleanAccessURL(input.AccessURL)
+	if err != nil {
+		return err
+	}
+	input.AccessURL = accessURL
+	_, err = tx.Exec(`INSERT INTO services(id, group_id, name, script, app_dir, log, rotation_marker, port, access_url, sort_order)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, input.ID, input.GroupID, strings.TrimSpace(input.Name), input.Script, input.AppDir, filepath.Clean(input.Log), cleanOptional(input.RotationMarker), input.Port, accessURL, order)
 	if err != nil {
 		return fmt.Errorf("insert service: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit service creation: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) UpdateService(id string, input ServiceUpdate) error {
+	if !identifierPattern.MatchString(input.GroupID) {
+		return fmt.Errorf("%w: groupId is invalid", ErrInvalidInput)
+	}
+	if strings.TrimSpace(input.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(input.Name)) > 128 {
+		return fmt.Errorf("%w: service name must contain 1 to 128 characters", ErrInvalidInput)
+	}
+	if input.Port != "" && !validPortNumber(input.Port) {
+		return fmt.Errorf("%w: 端口需为 1-65535 的数字", ErrInvalidInput)
+	}
+	if err := validateLogSettings(LogSettings{Log: input.Log, RotationMarker: input.RotationMarker}); err != nil {
+		return err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin service update: %w", err)
+	}
+	defer tx.Rollback()
+	var groupID, appDir string
+	err = tx.QueryRow(`SELECT group_id, app_dir FROM services WHERE id = ?`, id).Scan(&groupID, &appDir)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read service: %w", err)
+	}
+	if appDir != "" {
+		if !cleanAbsolutePath(input.AppDir) {
+			return fmt.Errorf("%w: 请填写应用目录的绝对路径", ErrInvalidInput)
+		}
+		if resolved, err := canonicalAppDir(input.AppDir); err == nil {
+			input.AppDir = resolved
+		}
+		if err := checkDirectoryAvailable(tx, id, input.AppDir, true); err != nil {
+			return err
+		}
+	} else {
+		input.AppDir = ""
+	}
+	var groupExists int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM groups WHERE id = ?", input.GroupID).Scan(&groupExists); err != nil {
+		return fmt.Errorf("check service group: %w", err)
+	}
+	if groupExists == 0 {
+		return ErrNotFound
+	}
+	name := strings.TrimSpace(input.Name)
+	logPath := filepath.Clean(input.Log)
+	rotationMarker := cleanOptional(input.RotationMarker)
+	accessURL, err := cleanAccessURL(input.AccessURL)
+	if err != nil {
+		return err
+	}
+	if groupID != input.GroupID {
+		var order int
+		if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM services WHERE group_id = ?", input.GroupID).Scan(&order); err != nil {
+			return fmt.Errorf("allocate service order: %w", err)
+		}
+		_, err = tx.Exec(`UPDATE services SET group_id = ?, sort_order = ?, name = ?, app_dir = ?, log = ?, rotation_marker = ?, port = ?, access_url = ? WHERE id = ?`,
+			input.GroupID, order, name, input.AppDir, logPath, rotationMarker, input.Port, accessURL, id)
+	} else {
+		_, err = tx.Exec(`UPDATE services SET name = ?, app_dir = ?, log = ?, rotation_marker = ?, port = ?, access_url = ? WHERE id = ?`,
+			name, input.AppDir, logPath, rotationMarker, input.Port, accessURL, id)
+	}
+	if err != nil {
+		return fmt.Errorf("update service: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit service update: %w", err)
 	}
 	return nil
 }
@@ -588,7 +680,27 @@ func validateServiceInput(input ServiceInput) error {
 	if input.Port != "" && !validPortNumber(input.Port) {
 		return fmt.Errorf("%w: 端口需为 1-65535 的数字", ErrInvalidInput)
 	}
+	if _, err := cleanAccessURL(input.AccessURL); err != nil {
+		return err
+	}
 	return validateLogSettings(LogSettings{Log: input.Log, RotationMarker: input.RotationMarker})
+}
+
+// cleanAccessURL trims and validates an optional browser-accessible link.
+// Only http(s) URLs with a host and no embedded credentials are accepted.
+func cleanAccessURL(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > 2048 || strings.ContainsAny(trimmed, "\r\n\t") {
+		return "", fmt.Errorf("%w: 访问地址过长或包含非法字符", ErrInvalidInput)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return "", fmt.Errorf("%w: 访问地址需为 http:// 或 https:// 开头的有效链接", ErrInvalidInput)
+	}
+	return trimmed, nil
 }
 
 func validateLogSettings(settings LogSettings) error {

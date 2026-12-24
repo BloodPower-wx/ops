@@ -539,7 +539,33 @@ func (u *panelUpdater) spawnRestart() error {
 		return fmt.Errorf("无法打开面板日志: %w", err)
 	}
 	defer logFile.Close()
-	command := exec.Command("bash", u.opsScript, "restart")
+	// 二进制替换后旧进程的 /proc/<pid>/exe 带 " (deleted)"，旧版 ops.sh 的
+	// 进程校验会失败；这里按自身 PID 停掉旧进程后再交给 ops.sh start。
+	const script = `pid="$1"; pid_file="$2"; ops_script="$3"
+alive() {
+    local stat_line
+    IFS= read -r stat_line 2>/dev/null < "/proc/$1/stat" || return 1
+    [[ "${stat_line##*) }" != Z* && "${stat_line##*) }" != X* ]]
+}
+sleep 0.5
+kill -TERM "$pid" 2>/dev/null || true
+for ((i=0; i<100; i++)); do
+    alive "$pid" || break
+    sleep 0.2
+done
+if alive "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+    sleep 0.5
+fi
+if alive "$pid"; then
+    printf '无法停止面板进程 %s\n' "$pid" >&2
+    exit 1
+fi
+if [[ -f "$pid_file" ]] && [[ "$(cut -d' ' -f1 -- "$pid_file" 2>/dev/null)" == "$pid" ]]; then
+    rm -f -- "$pid_file"
+fi
+exec bash "$ops_script" start`
+	command := exec.Command("bash", "-c", script, "jar-ops-restart", strconv.Itoa(u.selfPID), u.pidFile, u.opsScript)
 	command.Dir = u.dir
 	command.Stdin = nil
 	command.Stdout = logFile

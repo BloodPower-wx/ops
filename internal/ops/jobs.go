@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -483,6 +484,62 @@ func (m *Manager) SetLogSettings(ctx context.Context, id string, settings LogSet
 	service.Log, service.RotationMarker = settings.Log, settings.RotationMarker
 	m.replaceService(service)
 	return settings, nil
+}
+
+func (m *Manager) UpdateService(ctx context.Context, id string, input ServiceUpdate, save func(string, ServiceUpdate) (Config, error)) error {
+	service, release, err := m.reserveService(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || utf8.RuneCountInString(input.Name) > 128 {
+		return fmt.Errorf("%w: service name must contain 1 to 128 characters", ErrInvalidInput)
+	}
+	if input.Port != "" && !validPortNumber(input.Port) {
+		return fmt.Errorf("%w: 端口需为 1-65535 的数字", ErrInvalidInput)
+	}
+	if accessURL, err := cleanAccessURL(input.AccessURL); err != nil {
+		return err
+	} else {
+		input.AccessURL = accessURL
+	}
+	if service.AppDir != "" {
+		if input.AppDir == "" {
+			return fmt.Errorf("%w: 请填写应用目录的绝对路径", ErrInvalidInput)
+		}
+		appDir, err := m.ValidateBuiltin(ctx, input.AppDir)
+		if err != nil {
+			return err
+		}
+		input.AppDir = appDir
+		if input.Log == "" {
+			input.Log, err = m.DefaultLogPath(ctx, appDir)
+			if err != nil {
+				return err
+			}
+		}
+		if appDir != service.AppDir {
+			status := m.runner.Status(ctx, service)
+			if status.Status != "stopped" {
+				return fmt.Errorf("%w: 请先停止应用再修改应用目录", ErrConflict)
+			}
+		}
+	} else {
+		input.AppDir = ""
+	}
+	if err := validateLogSettings(LogSettings{Log: input.Log, RotationMarker: input.RotationMarker}); err != nil {
+		return err
+	}
+	inventory, err := save(id, input)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.installInventoryLocked(inventory)
+	m.statusGeneration++
+	return nil
 }
 
 func (m *Manager) DeleteServiceIfStopped(ctx context.Context, serviceID string, deleteFromStore func() error) error {

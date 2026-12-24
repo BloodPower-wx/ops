@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { ref } from 'vue'
 function setup(request) {
  const source = readFileSync(new URL('../src/LogSearchPanel.vue', import.meta.url), 'utf8').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
- return runInNewContext(`${source}\n;({search,cancel,from,to,mode,levels,busy,result,error})`, {ref,defineProps:()=>({services:[{id:'svc'}],request}),onBeforeUnmount(){},AbortController,URLSearchParams,Date,Intl})
+ return runInNewContext(`${source}\n;({search,cancel,from,to,mode,levels,busy,result,error})`, {ref,watch(){},defineProps:()=>({services:[{id:'svc'}],request,preferredApp:''}),onBeforeUnmount(){},AbortController,URLSearchParams,Date,Intl})
 }
 test('search sends absolute timestamps and selected levels', async()=>{
  let url

@@ -4,13 +4,16 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { computed, reactive, ref } from 'vue'
 import * as domain from '../src/domain.js'
+import * as logWorkspace from '../src/logWorkspace.js'
 
 function componentState(file, bindings, overrides = {}) {
   const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
   return runInNewContext(`${setup}\n;({ ${bindings} })`, {
     ...domain,
+    ...logWorkspace,
     computed, reactive, ref,
+    nextTick: callback => callback(),
     Error,
     AbortController,
     URLSearchParams,

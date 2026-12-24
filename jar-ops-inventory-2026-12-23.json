@@ -1,0 +1,40 @@
+{
+  "format": "jar-ops-inventory",
+  "version": 1,
+  "groups": [
+    {
+      "id": "cnt-platform",
+      "name": "后台管理",
+      "startMode": "parallel",
+      "services": [
+        {
+          "id": "cnt-auth",
+          "groupId": "cnt-platform",
+          "name": "认证",
+          "script": "",
+          "appDir": "/data/jxyl/cnt-platform/cnt-auth",
+          "log": "/data/jxyl/cnt-platform/cnt-auth/logs/cnt-auth-api.log",
+          "rotationMarker": ""
+        },
+        {
+          "id": "cnt-gateway",
+          "groupId": "cnt-platform",
+          "name": "网关",
+          "script": "",
+          "appDir": "/data/jxyl/cnt-platform/cnt-gateway",
+          "log": "/data/jxyl/cnt-platform/cnt-gateway/logs/cnt-gateway.log",
+          "rotationMarker": ""
+        },
+        {
+          "id": "cnt-system-api",
+          "groupId": "cnt-platform",
+          "name": "API",
+          "script": "",
+          "appDir": "/data/jxyl/cnt-platform/cnt-system-api",
+          "log": "/data/jxyl/cnt-platform/cnt-system-api/logs/cnt-system-api.log",
+          "rotationMarker": ""
+        }
+      ]
+    }
+  ]
+}

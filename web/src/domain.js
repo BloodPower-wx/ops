@@ -40,7 +40,47 @@ export function serviceRegistrationPayload(draft) {
   if (rotationMarker) payload.rotationMarker = rotationMarker
   const port = draft.port?.trim()
   if (port) payload.port = port
+  const accessUrl = draft.accessUrl?.trim()
+  if (accessUrl) payload.accessUrl = accessUrl
   return payload
+}
+
+export function serviceUpdatePayload(draft) {
+  return {
+    name: draft.name.trim(),
+    groupId: draft.groupId,
+    appDir: draft.appDir?.trim() ?? '',
+    log: draft.log?.trim() ?? '',
+    rotationMarker: draft.rotationMarker?.trim() ?? '',
+    port: draft.port?.trim() ?? '',
+    accessUrl: draft.accessUrl?.trim() ?? '',
+  }
+}
+
+export function cleanAccessUrl(value) {
+  const trimmed = (value ?? '').trim()
+  if (!trimmed) return ''
+  if (trimmed.length > 2048 || /\s/.test(trimmed)) throw new Error('访问地址格式不正确，请勿包含空格或换行。')
+  let parsed
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('请填写完整的访问链接，例如 http://192.168.1.10:8080')
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+    throw new Error('访问地址需以 http:// 或 https:// 开头')
+  }
+  return trimmed
+}
+
+export function accessUrlLabel(raw) {
+  try {
+    const url = new URL(raw)
+    const path = url.pathname !== '/' ? url.pathname.replace(/\/$/, '') : ''
+    return url.host + path + url.search + url.hash || url.host
+  } catch {
+    return raw
+  }
 }
 
 export function aggregateStatus(services) {

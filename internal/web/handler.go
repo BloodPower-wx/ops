@@ -73,6 +73,7 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	mux.Handle("PUT /api/groups/{id}/settings", h.requireSession(http.HandlerFunc(h.updateGroupSettings)))
 	mux.Handle("DELETE /api/groups/{id}", h.requireSession(http.HandlerFunc(h.deleteGroup)))
 	mux.Handle("POST /api/services", h.requireSession(http.HandlerFunc(h.createService)))
+	mux.Handle("PUT /api/services/{id}", h.requireSession(http.HandlerFunc(h.updateService)))
 	mux.Handle("DELETE /api/services/{id}", h.requireSession(http.HandlerFunc(h.deleteService)))
 	mux.Handle("POST /api/services/{id}/use-builtin", h.requireSession(http.HandlerFunc(h.useBuiltin)))
 	mux.Handle("GET /api/services/{id}/launch-args", h.requireSession(http.HandlerFunc(h.launchSettings)))
@@ -171,6 +172,8 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 		Name           string `json:"name"`
 		ManagementMode string `json:"managementMode"`
 		AppDir         string `json:"appDir"`
+		ConfiguredPort string `json:"configuredPort,omitempty"`
+		AccessURL      string `json:"accessUrl,omitempty"`
 		ops.ServiceStatus
 		ops.LogSettings
 	}
@@ -205,12 +208,17 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 				mode, directory = "script", filepath.Dir(service.Script)
 			}
 			status := statuses[groupStart+index]
+			if status.Status == "running" && status.PID != nil && *status.PID > 0 {
+				if ports := ops.ListeningPorts(*status.PID); len(ports) > 0 {
+					status.Port = strings.Join(ports, ", ")
+				}
+			}
 			if status.Port == "" {
 				status.Port = service.Port
 			}
 			view.Services = append(view.Services, serviceView{
 				ID: service.ID, Name: service.Name, ServiceStatus: status,
-				ManagementMode: mode, AppDir: directory,
+				ManagementMode: mode, AppDir: directory, ConfiguredPort: service.Port, AccessURL: service.AccessURL,
 				LogSettings: ops.LogSettings{Log: service.Log, RotationMarker: service.RotationMarker},
 			})
 		}
@@ -388,6 +396,27 @@ func (h *handler) createService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"id": body.ID})
+}
+
+func (h *handler) updateService(w http.ResponseWriter, r *http.Request) {
+	var body ops.ServiceUpdate
+	if err := decodeJSONWithLimit(w, r, &body, 1<<20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON request")
+		return
+	}
+	h.inventoryMu.Lock()
+	defer h.inventoryMu.Unlock()
+	err := h.manager.UpdateService(r.Context(), r.PathValue("id"), body, func(id string, update ops.ServiceUpdate) (ops.Config, error) {
+		if err := h.repository.UpdateService(id, update); err != nil {
+			return ops.Config{}, err
+		}
+		return h.repository.Inventory()
+	})
+	if err != nil {
+		h.inventoryMutationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) useBuiltin(w http.ResponseWriter, r *http.Request) {

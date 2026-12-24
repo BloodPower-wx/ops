@@ -9,6 +9,7 @@ import {
   isTerminalJobState,
   normalizeLogEvent,
   serviceRegistrationPayload,
+  serviceUpdatePayload,
   splitLaunchArgument,
 } from '../src/domain.js'
 
@@ -99,11 +100,36 @@ test('updating a common JVM option preserves unrelated argument order and values
   assert.deepEqual(setLaunchOption(['-Dkey=hello world'], '-Xms', ''), ['-Dkey=hello world'])
 })
 
+test('serviceUpdatePayload sends editable fields with blanks so values can be cleared', () => {
+  const draft = { id: 'api', name: ' API ', groupId: 'g', appDir: ' /srv/api ', log: ' /srv/api/app.log ', rotationMarker: ' ', port: ' ' }
+  assert.deepEqual(serviceUpdatePayload(draft), {
+    name: 'API',
+    groupId: 'g',
+    appDir: '/srv/api',
+    log: '/srv/api/app.log',
+    rotationMarker: '',
+    port: '',
+    accessUrl: '',
+  })
+})
+
 test('serviceRegistrationPayload includes an optional port when provided', () => {
   const draft = { id: 'api', name: 'API', groupId: 'g', appDir: '/srv/api', log: '/srv/api/app.log', port: ' 8080 ' }
   const payload = serviceRegistrationPayload(draft)
   assert.equal(payload.port, '8080')
   assert.equal(serviceRegistrationPayload({ ...draft, port: '  ' }).port, undefined)
+})
+
+test('access URL payloads and helpers trim, validate and format links', async () => {
+  const { cleanAccessUrl, accessUrlLabel } = await import('../src/domain.js')
+  assert.equal(serviceRegistrationPayload({ id: 'a', name: 'A', groupId: 'g', appDir: '/a', log: '/a/app.log', accessUrl: ' http://example.com:8080 ' }).accessUrl, 'http://example.com:8080')
+  assert.equal(serviceRegistrationPayload({ id: 'a', name: 'A', groupId: 'g', appDir: '/a', log: '/a/app.log', accessUrl: ' ' }).accessUrl, undefined)
+  assert.equal(cleanAccessUrl('  https://ops.example/admin?tab=1  '), 'https://ops.example/admin?tab=1')
+  assert.equal(cleanAccessUrl(''), '')
+  assert.throws(() => cleanAccessUrl('javascript:alert(1)'), /http:\/\//)
+  assert.throws(() => cleanAccessUrl('192.168.1.1:8080'), /http:\/\//)
+  assert.equal(accessUrlLabel('http://192.168.1.20:8080/admin/'), '192.168.1.20:8080/admin')
+  assert.equal(accessUrlLabel('https://example.com/'), 'example.com')
 })
 
 test('log workspace query selects distinct applications up to four', async () => {

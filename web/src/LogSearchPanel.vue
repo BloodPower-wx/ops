@@ -1,9 +1,17 @@
 <script setup>
-import { ref, onBeforeUnmount } from 'vue'
+import { ref, onBeforeUnmount, watch } from 'vue'
 import Button from './components/ui/Button.vue'
-const props = defineProps({ services: { type: Array, required: true }, request: { type: Function, required: true } })
+const props = defineProps({ services: { type: Array, required: true }, request: { type: Function, required: true }, preferredApp: { type: String, default: '' } })
 const LEVELS = ['ERROR', 'FATAL', 'WARN']
-const app = ref(props.services[0]?.id ?? '')
+const app = ref(props.preferredApp && props.services.some(service => service.id === props.preferredApp) ? props.preferredApp : (props.services[0]?.id ?? ''))
+watch(() => props.preferredApp, id => {
+  if (id && props.services.some(service => service.id === id)) app.value = id
+})
+watch(() => props.services.map(service => service.id).join('\n'), () => {
+  if (!props.services.some(service => service.id === app.value)) {
+    app.value = props.preferredApp && props.services.some(service => service.id === props.preferredApp) ? props.preferredApp : (props.services[0]?.id ?? '')
+  }
+})
 const mode = ref('levels'), keyword = ref(''), busy = ref(false), error = ref(''), result = ref(null)
 const from = ref(''), to = ref('')
 const levels = ref([...LEVELS])

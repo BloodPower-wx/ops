@@ -69,6 +69,7 @@ type Service struct {
 	Log            string      `yaml:"-" json:"-"`
 	RotationMarker string      `yaml:"-" json:"-"`
 	Port           string      `yaml:"-" json:"-"`
+	AccessURL      string      `yaml:"-" json:"-"`
 	LaunchArgs     *LaunchArgs `yaml:"-" json:"-"`
 }
 

@@ -27,8 +27,8 @@ func TestRepositoryMigratesAndLoadsEmptyInventory(t *testing.T) {
 	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 7 {
-		t.Fatalf("schema version = %d, want 7", version)
+	if version != 8 {
+		t.Fatalf("schema version = %d, want 8", version)
 	}
 	var foreignKeys int
 	if err := repository.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
@@ -36,6 +36,88 @@ func TestRepositoryMigratesAndLoadsEmptyInventory(t *testing.T) {
 	}
 	if foreignKeys != 1 {
 		t.Fatalf("foreign_keys pragma = %d, want 1", foreignKeys)
+	}
+}
+
+func TestRepositoryUpdateServiceChangesFieldsAndGroup(t *testing.T) {
+	repository, err := OpenRepository(filepath.Join(t.TempDir(), "inventory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	base := t.TempDir()
+	path := func(parts ...string) string {
+		return filepath.Join(append([]string{base}, parts...)...)
+	}
+	for _, group := range []GroupInput{{ID: "g1", Name: "One"}, {ID: "g2", Name: "Two"}} {
+		if err := repository.CreateGroup(group); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, service := range []ServiceInput{
+		{ID: "a", GroupID: "g1", Name: "A", AppDir: path("a"), Log: path("a", "app.log")},
+		{ID: "c", GroupID: "g1", Name: "C", AppDir: path("c"), Log: path("c", "app.log")},
+		{ID: "b", GroupID: "g1", Name: "B", Script: path("b", "app.sh"), Log: path("b", "app.log")},
+	} {
+		if err := repository.CreateService(service); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repository.UpdateService("a", ServiceUpdate{
+		Name: "A2", GroupID: "g2", AppDir: path("a2"), Log: path("a2", "app.log"), RotationMarker: path("a2", "rotate.done"), Port: "9001", AccessURL: " https://ops.example/a2 ",
+	}); err != nil {
+		t.Fatalf("UpdateService() error = %v", err)
+	}
+	inventory, err := repository.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	services := make(map[string]Service, len(inventory.Services))
+	for _, service := range inventory.Services {
+		services[service.ID] = service
+	}
+	updated := services["a"]
+	if updated.Name != "A2" || updated.GroupID != "g2" || updated.AppDir != path("a2") || updated.Log != path("a2", "app.log") ||
+		updated.RotationMarker != path("a2", "rotate.done") || updated.Port != "9001" || updated.AccessURL != "https://ops.example/a2" || updated.Script != "" {
+		t.Fatalf("updated service = %#v", updated)
+	}
+	if len(inventory.Groups[1].Services) != 1 || inventory.Groups[1].Services[0] != "a" {
+		t.Fatalf("target group services = %#v", inventory.Groups[1].Services)
+	}
+	if err := repository.UpdateService("c", ServiceUpdate{Name: "C", GroupID: "g1", AppDir: path("a2"), Log: path("c", "app.log")}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate directory error = %v, want ErrConflict", err)
+	}
+	if err := repository.UpdateService("b", ServiceUpdate{
+		Name: "B2", GroupID: "g1", AppDir: path("ignored"), Log: path("b", "app.log"), Port: "9090",
+	}); err != nil {
+		t.Fatalf("script service update error = %v", err)
+	}
+	inventory, err = repository.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range inventory.Services {
+		if service.ID == "b" && (service.Name != "B2" || service.AppDir != "" || service.Script != path("b", "app.sh") || service.Port != "9090") {
+			t.Fatalf("script service after update = %#v", service)
+		}
+	}
+	if err := repository.UpdateService("a", ServiceUpdate{Name: "A2", GroupID: "g2", AppDir: path("a2"), Log: path("a2", "app.log"), Port: "99999"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid port error = %v, want ErrInvalidInput", err)
+	}
+	if err := repository.UpdateService("a", ServiceUpdate{Name: "A2", GroupID: "g2", AppDir: path("a2"), Log: path("a2", "app.log"), AccessURL: "javascript:alert(1)"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid access URL error = %v, want ErrInvalidInput", err)
+	}
+	if err := repository.UpdateService("a", ServiceUpdate{Name: "A2", GroupID: "g2", AppDir: path("a2"), Log: path("a2", "app.log")}); err != nil {
+		t.Fatalf("clear access URL error = %v", err)
+	}
+	inventoryAfterClear, err := repository.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range inventoryAfterClear.Services {
+		if service.ID == "a" && service.AccessURL != "" {
+			t.Fatalf("cleared access URL still persisted: %#v", service)
+		}
 	}
 }
 
@@ -62,8 +144,8 @@ func TestRepositoryUpgradesV1WithoutLosingServices(t *testing.T) {
 	}
 	defer repository.Close()
 	var version int
-	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
-		t.Fatalf("schema version = %d, err = %v, want 7", version, err)
+	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
+		t.Fatalf("schema version = %d, err = %v, want 8", version, err)
 	}
 	inventory, err := repository.Inventory()
 	if err != nil || len(inventory.Services) != 2 {
@@ -72,6 +154,38 @@ func TestRepositoryUpgradesV1WithoutLosingServices(t *testing.T) {
 	first := inventory.Services[0]
 	if first.ID != "a" || first.Script != "/srv/api/app.sh" || first.Log != "/srv/api/app.log" || first.RotationMarker != "/srv/api/rotate" {
 		t.Fatalf("first migrated service = %#v", first)
+	}
+}
+
+func TestRepositoryUpgradesV7AddsAccessURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inventory.db")
+	repository, err := OpenRepository(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.CreateGroup(GroupInput{ID: "g", Name: "G"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "s", GroupID: "g", Name: "S", AppDir: "/srv/s", Log: "/srv/s/app.log", Port: "8080"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.db.Exec(`ALTER TABLE services DROP COLUMN access_url; PRAGMA user_version = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenRepository(path)
+	if err != nil {
+		t.Fatalf("upgrade from v7 failed: %v", err)
+	}
+	defer reopened.Close()
+	inventory, err := reopened.Inventory()
+	if err != nil || len(inventory.Services) != 1 || inventory.Services[0].Port != "8080" || inventory.Services[0].AccessURL != "" {
+		t.Fatalf("migrated v7 inventory = %#v, err = %v", inventory, err)
+	}
+	if err := reopened.UpdateService("s", ServiceUpdate{Name: "S", GroupID: "g", AppDir: "/srv/s", Log: "/srv/s/app.log", Port: "8080", AccessURL: "http://example.com:8080"}); err != nil {
+		t.Fatalf("save access URL after v7 upgrade: %v", err)
 	}
 }
 

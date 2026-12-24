@@ -30,6 +30,7 @@ function appState(bindings, { fetch, window = windowDouble(), document = { hidde
     Error,
     AbortController,
     URLSearchParams,
+    nextTick: callback => callback(),
     fetch,
     document,
     onMounted() {},
@@ -95,16 +96,29 @@ test('application rows feature only the applicable start or stop action', () => 
   assert.equal(app.primaryServiceAction(stopped), undefined)
 })
 
-test('the row file and log links navigate to the files page and the log page', () => {
+test('the row file link navigates to files while the row log link opens the dock without leaving the list', () => {
   const pushes = []
-  const app = appState('openServiceFiles, openServiceLogs', {
+  const app = appState('openServiceFiles, openServiceLogs, dockOpen, dockAppIds, dockActiveId, currentPage', {
     window: windowDouble({ history: { pushState: (state, title, path) => pushes.push(path) } }),
   })
 
   app.openServiceLogs({ id: 'worker' })
   app.openServiceFiles({ id: 'order api' })
 
-  assert.deepEqual(pushes, ['/logs?app=worker', '/apps/order%20api/files'])
+  assert.equal(app.dockOpen.value, true)
+  assert.equal(app.dockActiveId.value, 'worker')
+  assert.deepEqual(Array.from(app.dockAppIds.value), ['worker'])
+  assert.deepEqual(pushes, ['/apps/order%20api/files'])
+})
+
+test('opening the dock from a row log link clears the previously selected job', () => {
+  const app = appState('openRuntimeDock, openServiceLogs, dockJobId, dockAppIds')
+  app.openRuntimeDock(['api'], 'job-1')
+  assert.equal(app.dockJobId.value, 'job-1')
+
+  app.openServiceLogs({ id: 'worker' })
+  assert.equal(app.dockJobId.value, '')
+  assert.deepEqual(Array.from(app.dockAppIds.value).slice(0, 2), ['worker', 'api'])
 })
 
 test('signing out clears the job list and stops polling', async () => {
@@ -204,9 +218,9 @@ test('restarting from the upload result sends the reviewed path and digest to th
   assert.equal(app.selectedJobId.value, 'restart-verified')
 })
 
-test('confirming start or restart opens the application log instead of the operation record', async () => {
+test('confirming start or restart stays on the application list and opens the runtime dock', async () => {
   const pushes = []
-  const app = appState('askForAction, confirmAction, pendingAction, currentPage, jobs', {
+  const app = appState('askForAction, confirmAction, pendingAction, currentPage, dockOpen, dockAppIds, dockJobId', {
     fetch: async () => Response.json({ jobId: 'job-1' }, { status: 202 }),
     window: windowDouble({ history: { pushState: (state, title, path) => pushes.push(path) } }),
   })
@@ -216,9 +230,27 @@ test('confirming start or restart opens the application log instead of the opera
   app.askForAction('restart', { scope: 'group', group: { id: 'orders', name: '订单', services: [{ id: 'api' }, { id: 'worker' }] } })
   await app.confirmAction()
 
-  assert.equal(app.currentPage.value, 'logs')
-  assert.deepEqual(pushes, ['/logs?app=orders%20api', '/logs?app=api&app=worker'])
+  assert.equal(app.currentPage.value, 'apps')
+  assert.equal(app.dockOpen.value, true)
+  assert.equal(app.dockJobId.value, 'job-1')
+  assert.deepEqual(Array.from(app.dockAppIds.value).slice(0, 2), ['api', 'worker'])
+  assert.deepEqual(pushes, [])
   assert.equal(app.pendingAction.value, null)
+})
+
+test('switching business groups from the logs page stays in logs and updates group query', () => {
+  const pushes = []
+  const app = appState('selectGroup, currentPage, routePath', {
+    window: windowDouble({ location: { pathname: '/logs', search: '?group=a' }, history: { pushState: (state, title, path) => { pushes.push(path) } } }),
+  })
+
+  app.selectGroup('project b')
+  assert.equal(app.currentPage.value, 'logs')
+  assert.deepEqual(pushes, ['/logs?group=project%20b'])
+
+  app.selectGroup('')
+  assert.equal(app.currentPage.value, 'logs')
+  assert.deepEqual(pushes, ['/logs?group=project%20b', '/logs'])
 })
 
 test('confirming stop stays on the application list', async () => {
@@ -325,6 +357,75 @@ test('local submission failures do not remove any of the 50 server records', asy
   await app.restoreJobs()
   assert.equal(app.jobs.value.filter(job => job.id).length, 50)
   assert.equal(app.jobs.value.some(job => job.id === 'server-49'), true)
+})
+
+test('editing an application opens the prefilled form and saves changes with PUT', async () => {
+  const calls = []
+  const app = appState('openEditService, submitForm, serviceDraft, editingService, formDialog, formError', {
+    fetch: async (path, options) => {
+      calls.push([path, options.method, JSON.parse(options.body)])
+      return new Response(null, { status: 204 })
+    },
+  })
+  app.openEditService({
+    id: 'cnt-auth', name: '认证', managementMode: 'builtin', appDir: '/data/auth',
+    log: '/data/auth/logs/app.log', rotationMarker: '', port: '8080, 9090', configuredPort: '8080',
+    accessUrl: 'http://192.168.1.20:8080/',
+  }, { id: 'cnt-platform' })
+
+  assert.equal(app.formDialog.value, 'service')
+  assert.equal(app.editingService.value.id, 'cnt-auth')
+  assert.deepEqual(JSON.parse(JSON.stringify(app.serviceDraft.value)), {
+    id: 'cnt-auth', name: '认证', groupId: 'cnt-platform', appDir: '/data/auth',
+    log: '/data/auth/logs/app.log', rotationMarker: '', port: '8080', accessUrl: 'http://192.168.1.20:8080/',
+  })
+
+  app.serviceDraft.value.name = ' 认证服务 '
+  app.serviceDraft.value.port = ''
+  app.serviceDraft.value.rotationMarker = '/data/auth/rotate.done'
+  app.serviceDraft.value.accessUrl = ' http://192.168.1.20:8080/admin '
+  await app.submitForm()
+
+  assert.deepEqual(calls, [['/api/services/cnt-auth', 'PUT', {
+    name: '认证服务', groupId: 'cnt-platform', appDir: '/data/auth',
+    log: '/data/auth/logs/app.log', rotationMarker: '/data/auth/rotate.done', port: '', accessUrl: 'http://192.168.1.20:8080/admin',
+  }]])
+  assert.equal(app.formDialog.value, null)
+  assert.equal(app.editingService.value, null)
+  assert.equal(app.formError.value, '')
+})
+
+test('inline access URL editor saves and clears links via PUT without changing listening ports', async () => {
+  const calls = []
+  const app = appState('accessUrlEditingId, accessUrlInput, accessUrlError, saveAccessUrl', {
+    fetch: async (path, options) => {
+      calls.push([path, options.method, JSON.parse(options.body)])
+      return new Response(null, { status: 204 })
+    },
+  })
+  const service = { id: 'cnt-auth', name: '认证', appDir: '/data/auth', log: '/data/auth/logs/app.log', port: '8739, 19202', configuredPort: '8080', accessUrl: '' }
+  app.accessUrlInput.value = ' http://10.0.0.5:8080/login '
+  await app.saveAccessUrl(service, { id: 'cnt-platform' })
+  assert.equal(service.accessUrl, 'http://10.0.0.5:8080/login')
+  assert.equal(app.accessUrlEditingId.value, null)
+  assert.equal(calls[0][2].accessUrl, 'http://10.0.0.5:8080/login')
+  assert.equal(calls[0][2].port, '8080')
+
+  app.accessUrlInput.value = 'not-a-url'
+  await app.saveAccessUrl(service, { id: 'cnt-platform' })
+  assert.equal(app.accessUrlError.value.length > 0, true)
+  assert.equal(calls.length, 1)
+
+  app.accessUrlInput.value = ''
+  await app.saveAccessUrl(service, { id: 'cnt-platform' })
+  assert.equal(service.accessUrl, '')
+  assert.equal(calls[1][2].accessUrl, '')
+})
+
+test('application rows do not render any recent job link', () => {
+  const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').split('<template>')[1]
+  assert.equal(template.includes('app-job-link'), false)
+  assert.equal(template.includes('最近操作'), false)
 })
 
 test('unknown process status displays the diagnostic without weakening lifecycle guards', () => {
