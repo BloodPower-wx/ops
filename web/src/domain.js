@@ -210,3 +210,17 @@ export function logsPathForServices(ids) {
   if (!unique.length) return '/logs'
   return '/logs?' + unique.map(id => 'app=' + encodeURIComponent(id)).join('&')
 }
+
+export function formatBytes(bytes) {
+  const value = Number(bytes)
+  if (!Number.isFinite(value) || value <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let size = value
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  const digits = unit === 0 || size >= 100 ? 0 : 1
+  return `${size.toFixed(digits).replace(/\.0$/, '')} ${units[unit]}`
+}

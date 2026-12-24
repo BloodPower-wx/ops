@@ -149,3 +149,16 @@ test('lifecycle log links open distinct applications in order and cap at four pa
   assert.equal(logsPathForServices(['order api']), '/logs?app=order%20api')
   assert.equal(logsPathForServices([]), '/logs')
 })
+
+test('formatBytes scales byte counts into compact units', async () => {
+  const { formatBytes } = await import('../src/domain.js')
+  assert.equal(formatBytes(0), '0 B')
+  assert.equal(formatBytes(-1), '0 B')
+  assert.equal(formatBytes(undefined), '0 B')
+  assert.equal(formatBytes(1023), '1023 B')
+  assert.equal(formatBytes(1024), '1 KB')
+  assert.equal(formatBytes(45.3 * 1024 * 1024), '45.3 MB')
+  assert.equal(formatBytes(512 * 1024 * 1024), '512 MB')
+  assert.equal(formatBytes(1.5 * 1024 ** 3), '1.5 GB')
+  assert.equal(formatBytes(8 * 1024 ** 3), '8 GB')
+})

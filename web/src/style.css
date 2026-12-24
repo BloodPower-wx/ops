@@ -233,9 +233,9 @@ button.notice-action { cursor: pointer; }
 .application-table .column-app { width: 11%; }
 .application-table .column-id { width: 11%; }
 .application-table .column-status { width: 16%; }
-.application-table .column-pid { width: 7%; }
+.application-table .column-pid { width: 10%; }
 .application-table .column-port { width: 11%; }
-.application-table .column-access { width: 22%; }
+.application-table .column-access { width: 19%; }
 .application-table .column-actions { width: 22%; }
 .application-table thead th { height: 40px; padding: 0 16px; border-block: 1px solid var(--line); color: var(--secondary); background: var(--soft); font-size: 13px; font-weight: 600; }
 .application-table thead th:first-child { padding-left: 18px; }
@@ -270,7 +270,7 @@ tbody + tbody .group-row th { border-top: 1px solid var(--line); }
 .app-blocked-reason { display: block; margin-top: 4px; color: var(--amber); white-space: normal; }
 .app-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
 .pid-label { color: var(--secondary); font: 12px/1.3 var(--mono); white-space: nowrap; }
-.app-memory { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.app-memory { margin-left: 6px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .port-label { display: inline-block; padding: 1px 6px; border-radius: 4px; color: var(--accent); background: var(--accent-soft); font: 12px/1.4 var(--mono); white-space: nowrap; }
 .pid-cell, .port-cell { white-space: nowrap; }
 .app-row > .access-cell { padding-inline: 10px; }
