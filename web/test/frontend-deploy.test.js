@@ -54,6 +54,9 @@ function deployPage({ onUpload, request, confirm } = {}) {
     chooseFile, clearSelectedFile, onDragOver, onDragLeave, onDrop, startUpload, cancelUpload, loadTargets, loadInfo,
     refreshAll, selectTarget, goUpload, clearFilters, formatBytes, createCustomTarget, deleteCustomTarget,
     restoreBusy, restoreName, restoreError, restoreResult, restoreBackup, filesTarget, openFiles, onFrontendFileSaved,
+    excludedTargets, excludedChoiceId, editingTarget, toggleAddForm, openAddForm, closeForm, openEditForm, removeServiceFromList,
+    showUploadModal, showBackupsModal, importOpen, exportBusy, transferNotice, transferError, openUploadModal, openBackupsModal,
+    closeUploadModal, closeBackupsModal, openImportModal, onTransferImported, exportFrontendJSON,
   })`, {
     computed, nextTick, ref, shallowRef, AbortController, formatBytes,
     defineProps: () => ({
@@ -115,7 +118,7 @@ test('frontend deploy page is wired into navigation with leave and auth guards',
   assert.match(app, /<FrontendDeployPage v-else-if="currentPage === 'frontend'" :request="request" @uploading-change="frontendUploading = \$event" @unauthorized="clearSession" \/>/)
   assert.match(app, /if \(frontendUploading\.value\)/)
   const source = read('FrontendDeployPage.vue')
-  for (const text of ['前端项目列表', '上传并更新', 'YYYYMMDDHHMMSS', '最多保留最近 20 个', '新增地址', 'front/dist/', '取消上传', 'beforeunload']) {
+  for (const text of ['前端项目列表', '上传更新', '上传并更新', '历史版本', '导出 JSON', '导入 JSON', 'YYYYMMDDHHMMSS', '最多保留最近 20 个', '新增项目', 'front/dist/', '取消上传', 'beforeunload', '移出', '还原此版本']) {
     assert.ok(source.includes(text), `missing ${text}`)
   }
 })
@@ -694,4 +697,214 @@ test('files dialog handles missing directory on root load with retry state', asy
   await dialog.page.loadRoot()
   assert.equal(dialog.page.folderError.value, '')
   assert.equal(dialog.page.rows.value.length, 1)
+})
+
+test('编辑手动项目可改名和改目录（排除自身冲突），删除只删登记', async () => {
+  let item = { kind: 'custom', targetId: 'ft_x', customId: 'ft_x', name: '旧名称', dir: '/data/site/dist', distExists: true }
+  const calls = []
+  const { page, loaded } = deployPage({
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      calls.push([path, method, options.body])
+      if (path === '/api/frontend/targets') return { targets: item ? [{ ...item }] : [], excluded: [], maxUploadBytes: 200 << 20 }
+      if (path === '/api/frontend/custom/ft_x' && method === 'GET') return { ...item, fileCount: 2, size: 100, backups: [], maxUploadBytes: 200 << 20 }
+      if (path === '/api/frontend/custom/ft_x' && method === 'PUT') {
+        const body = JSON.parse(options.body)
+        item = { ...item, name: body.name, dir: body.dir }
+        return { ...item }
+      }
+      if (path === '/api/frontend/custom/ft_x' && method === 'DELETE') { item = null; return null }
+      throw new Error('unexpected ' + method + ' ' + path)
+    },
+  })
+  await loaded
+  page.openEditForm(page.targets.value[0])
+  assert.equal(page.editingTarget.value.targetId, 'ft_x')
+  assert.equal(page.addDraft.value.dir, '/data/site/dist')
+  page.addDraft.value = { name: '新名称', dir: '/data/new-site/dist' }
+  await page.createCustomTarget()
+  assert.equal(page.editingTarget.value, null)
+  assert.equal(page.showAdd.value, false)
+  assert.equal(page.addError.value, '')
+  const put = calls.find(([, m]) => m === 'PUT')
+  assert.deepEqual(JSON.parse(put[2]), { name: '新名称', dir: '/data/new-site/dist' })
+  assert.equal(page.targets.value[0].dir, '/data/new-site/dist')
+  assert.equal(page.info.value.dir, '/data/new-site/dist')
+
+  await page.deleteCustomTarget(page.targets.value[0])
+  assert.ok(calls.some(([p, m]) => p === '/api/frontend/custom/ft_x' && m === 'DELETE'))
+  assert.equal(page.targets.value.length, 0)
+})
+
+test('内置项目可编辑目录、移出列表并在新增项目中恢复', async () => {
+  const baseDir = '/srv/app/front/dist'
+  let dirOverride = ''
+  let hidden = false
+  const settingsCalls = []
+  const makeSummary = () => ({ kind: 'service', targetId: 'app', serviceId: 'app', name: 'App', groupName: 'G', appDir: '/srv/app', dir: dirOverride || baseDir, dirCustomized: Boolean(dirOverride), distExists: true })
+  const { page, loaded } = deployPage({
+    confirm: () => true,
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (path === '/api/frontend/targets') return hidden ? { targets: [], excluded: [makeSummary()], maxUploadBytes: 200 << 20 } : { targets: [makeSummary()], excluded: [], maxUploadBytes: 200 << 20 }
+      if (path === '/api/services/app/frontend') return { ...makeSummary(), fileCount: 2, size: 100, backups: [], maxUploadBytes: 200 << 20 }
+      if (path === '/api/services/app/frontend/settings' && method === 'PUT') {
+        const body = JSON.parse(options.body)
+        settingsCalls.push(body)
+        if (body.dir !== undefined) dirOverride = body.dir === '' || body.dir === baseDir ? '' : body.dir
+        if (body.hidden !== undefined) hidden = body.hidden
+        return { serviceId: 'app', dir: dirOverride || baseDir, hidden }
+      }
+      throw new Error('unexpected ' + method + ' ' + path)
+    },
+  })
+  await loaded
+
+  // Edit built-in directory location.
+  page.openEditForm(page.targets.value[0])
+  page.addDraft.value.dir = '/data/www/fe/dist'
+  await page.createCustomTarget()
+  assert.deepEqual(settingsCalls.at(-1), { dir: '/data/www/fe/dist' })
+  assert.equal(page.targets.value[0].dir, '/data/www/fe/dist')
+  assert.equal(page.targets.value[0].dirCustomized, true)
+  assert.equal(page.info.value.dir, '/data/www/fe/dist')
+
+  // Restore default via empty dir input.
+  page.openEditForm(page.targets.value[0])
+  page.addDraft.value.dir = ''
+  await page.createCustomTarget()
+  assert.deepEqual(settingsCalls.at(-1), { dir: '' })
+  assert.equal(page.targets.value[0].dir, baseDir)
+  assert.equal(page.targets.value[0].dirCustomized, false)
+
+  // Remove (hide) built-in row from list -> moves to excludedTargets.
+  await page.removeServiceFromList(page.targets.value[0])
+  assert.deepEqual(settingsCalls.at(-1), { hidden: true })
+  assert.equal(page.targets.value.length, 0)
+  assert.equal(page.excludedTargets.value.length, 1)
+  assert.equal(page.selectedId.value, '')
+
+  // Re-add via 新增项目 form dropdown choice -> hidden=false.
+  page.openAddForm()
+  page.excludedChoiceId.value = 'app'
+  await page.createCustomTarget()
+  assert.deepEqual(settingsCalls.at(-1), { hidden: false })
+  assert.equal(page.targets.value.length, 1)
+  assert.equal(page.excludedTargets.value.length, 0)
+  assert.equal(page.selectedId.value, 'app')
+})
+
+test('列表行按钮分别打开上传弹窗和历史版本弹窗，上传中关闭需确认', async () => {
+  let allowClose = false
+  const { page, uploads, loaded } = deployPage({ confirm: () => allowClose })
+  await loaded
+
+  page.openBackupsModal(page.targets.value[0])
+  assert.equal(page.showBackupsModal.value, true)
+  assert.equal(page.showUploadModal.value, false)
+  page.closeBackupsModal()
+  assert.equal(page.showBackupsModal.value, false)
+
+  page.openUploadModal(page.targets.value[0])
+  assert.equal(page.showUploadModal.value, true)
+  assert.equal(page.showBackupsModal.value, false)
+
+  // Start upload then attempt modal close: declining keeps it open and uploading.
+  page.chooseFile({ target: { files: [zipFile()] } })
+  page.startUpload()
+  page.closeUploadModal()
+  assert.equal(page.showUploadModal.value, true)
+  assert.equal(page.uploading.value, true)
+
+  // Accept close -> aborts XHR and closes modal.
+  allowClose = true
+  page.closeUploadModal()
+  assert.equal(uploads[0].aborted, true)
+  assert.equal(page.uploading.value, false)
+  assert.equal(page.showUploadModal.value, false)
+})
+
+test('导出 JSON 调用导出接口并给出提示，失败时给出错误提示', async () => {
+  let fail = false
+  const exported = { kind: 'jar-ops-frontend', version: 1, customTargets: [{ name: 'A', dir: '/a/b' }], serviceSettings: [{}] }
+  const calls = []
+  const { page, loaded } = deployPage({
+    request: async path => {
+      calls.push(path)
+      if (path === '/api/frontend/transfer/export') {
+        if (fail) throw new Error('模拟导出失败')
+        return exported
+      }
+      if (path === '/api/frontend/targets') return { targets: [{ kind: 'service', targetId: 'app', serviceId: 'app', name: 'App', dir: '/srv/app/front/dist' }], maxUploadBytes: 1000 }
+      if (path === '/api/services/app/frontend') return { targetId: 'app', dir: '/srv/app/front/dist', fileCount: 1, size: 1, distExists: true, backups: [] }
+      throw new Error('unexpected ' + path)
+    },
+  })
+  await loaded
+  await page.exportFrontendJSON()
+  assert.ok(calls.includes('/api/frontend/transfer/export'))
+  assert.match(page.transferNotice.value, /1 个手动项目/)
+  assert.equal(page.transferError.value, '')
+  assert.equal(page.exportBusy.value, false)
+
+  fail = true
+  await page.exportFrontendJSON()
+  assert.match(page.transferError.value, /模拟导出失败/)
+  assert.equal(page.exportBusy.value, false)
+})
+
+function transferDialogPage(request) {
+  const emitted = []
+  const setup = read('FrontendTransferDialog.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+  const page = runInNewContext(`${setup}\n;({ busy, error, fileName, documentData, preview, skipConflicts, conflicts, canImport, readFile, confirmImport })`, {
+    computed, ref,
+    defineProps: () => ({ request }),
+    defineEmits: () => (name, value) => emitted.push([name, value]),
+  })
+  return { page, emitted }
+}
+
+test('导入预览弹窗处理文件选择、冲突拦截与跳过冲突导入', async () => {
+  const requests = []
+  const doc = { kind: 'jar-ops-frontend', version: 1, customTargets: [{ name: 'A', dir: '/data/a/b' }], serviceSettings: [] }
+  const dialog = transferDialogPage(async (path, options = {}) => {
+    requests.push([path, options.method ?? 'GET', options.body])
+    if (path === '/api/frontend/transfer/preview') return { added: 1, updated: 0, skipped: 0, settingsCount: 0, conflicts: [{ kind: 'custom', name: '坏', dir: '/etc', reason: '系统目录' }] }
+    if (path === '/api/frontend/transfer/import?onConflict=skip') return { added: 1, updated: 0, skipped: 0, settingsApplied: 0, failedCount: 0 }
+    throw new Error('unexpected ' + path)
+  })
+
+  // Non-json extension rejected before server call.
+  await dialog.page.readFile({ target: { files: [{ name: 'a.txt', size: 20, text: async () => '{}' }], value: 'x' } })
+  assert.match(dialog.page.error.value, /\.json/)
+  assert.equal(requests.length, 0)
+
+  // Invalid JSON rejected without calling server.
+  await dialog.page.readFile({ target: { files: [{ name: 'bad.json', size: 20, text: async () => '{bad' }], value: 'x' } })
+  assert.match(dialog.page.error.value, /格式不正确/)
+  assert.equal(requests.length, 0)
+
+  // Valid JSON with conflict -> preview shown, confirm blocked until skip checked.
+  await dialog.page.readFile({ target: { files: [{ name: 'fe.json', size: 100, text: async () => JSON.stringify(doc) }], value: 'x' } })
+  assert.equal(dialog.page.conflicts.value.length, 1)
+  assert.equal(dialog.page.canImport.value, false)
+  await dialog.page.confirmImport()
+  assert.equal(requests.some(([p]) => String(p).includes('transfer/import')), false)
+
+  dialog.page.skipConflicts.value = true
+  assert.equal(dialog.page.canImport.value, true)
+  await dialog.page.confirmImport()
+  assert.ok(requests.some(([p]) => p === '/api/frontend/transfer/import?onConflict=skip'))
+  assert.equal(dialog.emitted.some(([event]) => event === 'imported'), true)
+})
+
+test('父页面处理导入完成结果并刷新项目列表', async () => {
+  const { page, requests, loaded } = deployPage()
+  await loaded
+  page.openImportModal()
+  assert.equal(page.importOpen.value, true)
+  await page.onTransferImported({ added: 2, updated: 1, skipped: 1, settingsApplied: 3, failedCount: 0 })
+  assert.equal(page.importOpen.value, false)
+  assert.match(page.transferNotice.value, /新增 2 个、更新 1 个/)
+  assert.ok(requests.some(([p]) => p === '/api/frontend/targets'))
 })

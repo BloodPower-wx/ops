@@ -47,3 +47,76 @@ func TestRepositoryFrontendTargetCRUD(t *testing.T) {
 		t.Fatalf("read deleted target error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestRepositoryUpdateFrontendTargetAndServiceSettings(t *testing.T) {
+	repository, err := OpenRepository(filepath.Join(t.TempDir(), "inventory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+
+	first, err := repository.CreateFrontendTarget(FrontendTargetInput{Name: "第一", Dir: "/data/www/first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := repository.CreateFrontendTarget(FrontendTargetInput{Name: "第二", Dir: "/data/www/second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := repository.UpdateFrontendTarget(second.ID, FrontendTargetInput{Name: "第二改名", Dir: "/data/www/second-new"})
+	if err != nil || updated.Name != "第二改名" || updated.Dir != "/data/www/second-new" || updated.CreatedAt != second.CreatedAt {
+		t.Fatalf("UpdateFrontendTarget() = %#v, %v", updated, err)
+	}
+	if _, err := repository.UpdateFrontendTarget(second.ID, FrontendTargetInput{Name: "冲突", Dir: "/data/www/first"}); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("update duplicate dir error = %v, want ErrAlreadyExists", err)
+	}
+	if _, err := repository.UpdateFrontendTarget("missing-id", FrontendTargetInput{Name: "无", Dir: "/data/www/none"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update missing target error = %v, want ErrNotFound", err)
+	}
+	// Updating name only without changing own dir must succeed.
+	if _, err := repository.UpdateFrontendTarget(first.ID, FrontendTargetInput{Name: "第一改名", Dir: first.Dir}); err != nil {
+		t.Fatalf("update own unchanged dir must not conflict: %v", err)
+	}
+
+	// Service settings upsert, reset, cascade delete on service removal and list.
+	if err := repository.CreateGroup(GroupInput{ID: "g", Name: "G"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "svc-1", GroupID: "g", Name: "S", AppDir: "/srv/s", Log: "/srv/s/app.log", Port: "8080"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.UpsertFrontendServiceSetting("", "/data/www/x", true); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty service id error = %v, want ErrInvalidInput", err)
+	}
+	saved, err := repository.UpsertFrontendServiceSetting("svc-1", "/data/www/custom-dist", true)
+	if err != nil || saved.Dir != "/data/www/custom-dist" || !saved.Hidden {
+		t.Fatalf("UpsertFrontendServiceSetting() = %#v, %v", saved, err)
+	}
+	// Partial hidden-only update preserved in handler via merge; store upsert replaces full pair.
+	if _, err := repository.UpsertFrontendServiceSetting("svc-1", saved.Dir, false); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := repository.ListFrontendServiceSettings()
+	if err != nil || settings["svc-1"].Hidden || settings["svc-1"].Dir != "/data/www/custom-dist" {
+		t.Fatalf("settings after unhide = %#v, %v", settings, err)
+	}
+	// Reset to default dir and visible removes row.
+	if _, err := repository.UpsertFrontendServiceSetting("svc-1", "", false); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = repository.ListFrontendServiceSettings()
+	if err != nil || len(settings) != 0 {
+		t.Fatalf("settings after reset = %#v, want empty (%v)", settings, err)
+	}
+	if _, err := repository.UpsertFrontendServiceSetting("svc-1", "", true); err != nil {
+		t.Fatal(err)
+	}
+	// DeleteService should cascade settings via FK ON DELETE CASCADE.
+	if err := repository.DeleteService("svc-1"); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = repository.ListFrontendServiceSettings()
+	if err != nil || len(settings) != 0 {
+		t.Fatalf("settings after service delete = %#v, want cascade empty (%v)", settings, err)
+	}
+}

@@ -137,10 +137,10 @@ func (r *Repository) migrate() error {
 	if err := r.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read SQLite schema version: %w", err)
 	}
-	if version > 9 {
-		return fmt.Errorf("database schema version %d is newer than supported version 9", version)
+	if version > 10 {
+		return fmt.Errorf("database schema version %d is newer than supported version 10", version)
 	}
-	if version == 9 {
+	if version == 10 {
 		return nil
 	}
 	tx, err := r.db.Begin()
@@ -221,7 +221,15 @@ func (r *Repository) migrate() error {
 			created_at INTEGER NOT NULL
 		)`)
 	}
-	statements = append(statements, `PRAGMA user_version = 9`)
+	if version < 10 {
+		statements = append(statements, `CREATE TABLE frontend_service_settings (
+			service_id TEXT PRIMARY KEY REFERENCES services(id) ON DELETE CASCADE,
+			dir TEXT NOT NULL DEFAULT '',
+			hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+			updated_at INTEGER NOT NULL
+		)`)
+	}
+	statements = append(statements, `PRAGMA user_version = 10`)
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("apply database migration: %w", err)

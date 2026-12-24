@@ -124,3 +124,96 @@ func (r *Repository) DeleteFrontendTarget(id string) error {
 	}
 	return nil
 }
+
+func (r *Repository) UpdateFrontendTarget(id string, input FrontendTargetInput) (FrontendTarget, error) {
+	input, err := validateFrontendTargetInput(input)
+	if err != nil {
+		return FrontendTarget{}, err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return FrontendTarget{}, fmt.Errorf("begin frontend target update: %w", err)
+	}
+	defer tx.Rollback()
+	var createdAt int64
+	if err := tx.QueryRow("SELECT created_at FROM frontend_targets WHERE id = ?", id).Scan(&createdAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return FrontendTarget{}, ErrNotFound
+		}
+		return FrontendTarget{}, fmt.Errorf("read frontend target before update: %w", err)
+	}
+	var existing int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM frontend_targets WHERE dir = ? AND id <> ?", input.Dir, id).Scan(&existing); err != nil {
+		return FrontendTarget{}, fmt.Errorf("check frontend target dir conflict: %w", err)
+	}
+	if existing > 0 {
+		return FrontendTarget{}, fmt.Errorf("%w: 该前端目录已添加", ErrAlreadyExists)
+	}
+	if _, err := tx.Exec("UPDATE frontend_targets SET name = ?, dir = ? WHERE id = ?", input.Name, input.Dir, id); err != nil {
+		return FrontendTarget{}, fmt.Errorf("update frontend target: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return FrontendTarget{}, fmt.Errorf("commit frontend target update: %w", err)
+	}
+	return FrontendTarget{ID: id, Name: input.Name, Dir: input.Dir, CreatedAt: time.Unix(0, createdAt).UTC()}, nil
+}
+
+// FrontendServiceSetting 保存内置应用在前端发布页的个性化设置：
+// dir 为空表示使用默认的 <appDir>/front/dist，hidden=true 表示被用户移出前端项目列表（不影响应用本身）。
+type FrontendServiceSetting struct {
+	ServiceID string    `json:"serviceId"`
+	Dir       string    `json:"dir"`
+	Hidden    bool      `json:"hidden"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+func (r *Repository) ListFrontendServiceSettings() (map[string]FrontendServiceSetting, error) {
+	rows, err := r.db.Query("SELECT service_id, dir, hidden, updated_at FROM frontend_service_settings")
+	if err != nil {
+		return nil, fmt.Errorf("read frontend service settings: %w", err)
+	}
+	defer rows.Close()
+	settings := make(map[string]FrontendServiceSetting)
+	for rows.Next() {
+		var item FrontendServiceSetting
+		var hidden int
+		var updatedAt int64
+		if err := rows.Scan(&item.ServiceID, &item.Dir, &hidden, &updatedAt); err != nil {
+			return nil, fmt.Errorf("scan frontend service setting: %w", err)
+		}
+		item.Hidden = hidden != 0
+		item.UpdatedAt = time.Unix(0, updatedAt).UTC()
+		settings[item.ServiceID] = item
+	}
+	return settings, rows.Err()
+}
+
+func (r *Repository) UpsertFrontendServiceSetting(serviceID, dir string, hidden bool) (FrontendServiceSetting, error) {
+	serviceID = strings.TrimSpace(serviceID)
+	dir = strings.TrimSpace(dir)
+	if serviceID == "" {
+		return FrontendServiceSetting{}, fmt.Errorf("%w: service_id 不能为空", ErrInvalidInput)
+	}
+	if dir != "" && (!filepath.IsAbs(dir) || strings.ContainsRune(dir, 0) || dir != filepath.Clean(dir) || dir == "/") {
+		return FrontendServiceSetting{}, fmt.Errorf("%w: 前端目录必须是规范的绝对路径", ErrInvalidInput)
+	}
+	now := time.Now().UTC()
+	if dir == "" && !hidden {
+		// 默认目录且可见时删除配置行，保持表内无冗余状态。
+		if _, err := r.db.Exec("DELETE FROM frontend_service_settings WHERE service_id = ?", serviceID); err != nil {
+			return FrontendServiceSetting{}, fmt.Errorf("reset frontend service setting: %w", err)
+		}
+		return FrontendServiceSetting{ServiceID: serviceID, UpdatedAt: now}, nil
+	}
+	hiddenInt := 0
+	if hidden {
+		hiddenInt = 1
+	}
+	_, err := r.db.Exec(`INSERT INTO frontend_service_settings(service_id, dir, hidden, updated_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(service_id) DO UPDATE SET dir=excluded.dir, hidden=excluded.hidden, updated_at=excluded.updated_at`,
+		serviceID, dir, hiddenInt, now.UnixNano())
+	if err != nil {
+		return FrontendServiceSetting{}, fmt.Errorf("upsert frontend service setting: %w", err)
+	}
+	return FrontendServiceSetting{ServiceID: serviceID, Dir: dir, Hidden: hidden, UpdatedAt: now}, nil
+}

@@ -898,3 +898,293 @@ func TestFrontendCustomTargetRecheckedUnderFrontendLock(t *testing.T) {
 		t.Fatalf("deleted custom target file was modified: %q", got)
 	}
 }
+
+func TestFrontendCustomTargetUpdate(t *testing.T) {
+	handler, _, cookie, _, _ := frontendTestHandler(t)
+	root1 := t.TempDir()
+	dir1 := filepath.Join(root1, "d1")
+	dir2 := filepath.Join(root1, "d2")
+	os.MkdirAll(dir1, 0o755)
+	os.MkdirAll(dir2, 0o755)
+	create := func(name, dir string) frontendTargetSummary {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": name, "dir": dir}))
+		if res.Code != http.StatusCreated {
+			t.Fatalf("create status=%d: %s", res.Code, res.Body.String())
+		}
+		var s frontendTargetSummary
+		json.Unmarshal(res.Body.Bytes(), &s)
+		return s
+	}
+	t1 := create("前端一", dir1)
+	t2 := create("前端二", dir2)
+
+	// Rename only (same dir) must not conflict with itself.
+	okRes := httptest.NewRecorder()
+	handler.ServeHTTP(okRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/frontend/custom/"+t2.TargetID, map[string]string{"name": "改名后", "dir": dir2}))
+	if okRes.Code != http.StatusOK {
+		t.Fatalf("rename only status=%d: %s", okRes.Code, okRes.Body.String())
+	}
+	var updated frontendTargetSummary
+	json.Unmarshal(okRes.Body.Bytes(), &updated)
+	if updated.Name != "改名后" || updated.Dir != dir2 {
+		t.Fatalf("unexpected updated target: %#v", updated)
+	}
+
+	conflictRes := httptest.NewRecorder()
+	handler.ServeHTTP(conflictRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/frontend/custom/"+t2.TargetID, map[string]string{"name": "冲突", "dir": dir1}))
+	if conflictRes.Code != http.StatusBadRequest {
+		t.Fatalf("conflict dir status=%d, want 400", conflictRes.Code)
+	}
+	unsafeRes := httptest.NewRecorder()
+	handler.ServeHTTP(unsafeRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/frontend/custom/"+t2.TargetID, map[string]string{"name": "目录", "dir": "/etc"}))
+	if unsafeRes.Code != http.StatusBadRequest {
+		t.Fatalf("unsafe dir status=%d, want 400", unsafeRes.Code)
+	}
+	notFound := httptest.NewRecorder()
+	handler.ServeHTTP(notFound, frontendJSONRequest(t, cookie, http.MethodPut, "/api/frontend/custom/ft_missing", map[string]string{"name": "无", "dir": dir1}))
+	if notFound.Code != http.StatusNotFound {
+		t.Fatalf("missing custom status=%d, want 404", notFound.Code)
+	}
+	_ = t1
+}
+
+func TestFrontendServiceSettingsOverrideDirAndHideRestore(t *testing.T) {
+	handler, _, cookie, _, frontDir := frontendTestHandler(t)
+	defaultDist := filepath.Join(frontDir, "dist")
+	customRoot := t.TempDir()
+	overrideDir := filepath.Join(customRoot, "site")
+	os.MkdirAll(overrideDir, 0o755)
+	os.WriteFile(filepath.Join(overrideDir, "index.html"), []byte("override-old"), 0o644)
+	os.WriteFile(filepath.Join(overrideDir, "extra.js"), []byte("extra"), 0o644)
+
+	putSettings := func(body map[string]any) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/settings", body))
+		return res
+	}
+	readTarget := func(targetID string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodGet, targetID, nil))
+		return res
+	}
+
+	// 1. Override directory -> info reflects override and upload/restore/files all use override dir.
+	setRes := putSettings(map[string]any{"dir": overrideDir})
+	if setRes.Code != http.StatusOK {
+		t.Fatalf("set override status=%d: %s", setRes.Code, setRes.Body.String())
+	}
+	infoRes := readTarget("/api/services/app/frontend")
+	var info frontendTargetInfo
+	if err := json.Unmarshal(infoRes.Body.Bytes(), &info); err != nil || info.Dir != overrideDir || !info.DirCustomized || info.FileCount != 2 {
+		t.Fatalf("override info dir=%q customized=%v files=%d err=%v", info.Dir, info.DirCustomized, info.FileCount, err)
+	}
+
+	deployRes := httptest.NewRecorder()
+	handler.ServeHTTP(deployRes, frontendUploadRequest(t, cookie, "dist.zip", frontendZipFixture(t, map[string]string{"index.html": "override-v2"})))
+	if deployRes.Code != http.StatusOK {
+		t.Fatalf("deploy to override status=%d: %s", deployRes.Code, deployRes.Body.String())
+	}
+	deployResult := decodeFrontendResult(t, deployRes)
+	if deployResult.Dir != overrideDir || deployResult.Path != overrideDir || deployResult.Backup == "" {
+		t.Fatalf("deploy result must reference override dir: %#v", deployResult)
+	}
+	if got, _ := os.ReadFile(filepath.Join(overrideDir, "index.html")); string(got) != "override-v2" {
+		t.Fatalf("override index after deploy = %q", got)
+	}
+	// Default front/dist must remain untouched.
+	if got, _ := os.ReadFile(filepath.Join(defaultDist, "index.html")); string(got) != "old index" {
+		t.Fatalf("default front/dist should be untouched, got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(overrideDir, "extra.js")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("override dir should have been replaced wholesale: extra.js err=%v", err)
+	}
+
+	// Files browse uses override dir.
+	browseRes := httptest.NewRecorder()
+	handler.ServeHTTP(browseRes, frontendJSONRequest(t, cookie, http.MethodGet, "/api/services/app/frontend/files", nil))
+	var listing frontendFileBrowseResponse
+	json.Unmarshal(browseRes.Body.Bytes(), &listing)
+	if len(listing.Entries) != 1 || listing.Entries[0].Name != "index.html" {
+		t.Fatalf("files browse not using override dir: %#v", listing.Entries)
+	}
+
+	// Restore uses override dir backups.
+	restoreRes := httptest.NewRecorder()
+	handler.ServeHTTP(restoreRes, frontendJSONRequest(t, cookie, http.MethodPost, "/api/services/app/frontend/restore", map[string]string{"backup": deployResult.Backup}))
+	if restoreRes.Code != http.StatusOK {
+		t.Fatalf("restore override status=%d: %s", restoreRes.Code, restoreRes.Body.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(overrideDir, "index.html")); string(got) != "override-old" {
+		t.Fatalf("restored override content = %q, want override-old", got)
+	}
+
+	// 2. Conflict validation: app root and existing custom target dir are rejected.
+	appRootRes := putSettings(map[string]any{"dir": filepath.Dir(frontDir)})
+	if appRootRes.Code != http.StatusBadRequest {
+		t.Fatalf("appDir itself must be rejected, status=%d", appRootRes.Code)
+	}
+	otherDir := filepath.Join(customRoot, "other")
+	os.MkdirAll(otherDir, 0o755)
+	otherCreate := httptest.NewRecorder()
+	handler.ServeHTTP(otherCreate, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": "已有手动站", "dir": otherDir}))
+	if otherCreate.Code != http.StatusCreated {
+		t.Fatalf("create other custom status=%d: %s", otherCreate.Code, otherCreate.Body.String())
+	}
+	otherConflict := putSettings(map[string]any{"dir": otherDir})
+	if otherConflict.Code != http.StatusBadRequest {
+		t.Fatalf("override overlapping existing custom dir status=%d, want 400", otherConflict.Code)
+	}
+
+	// 3. Partial hidden=true keeps override dir and moves service to excluded list.
+	hideRes := putSettings(map[string]any{"hidden": true})
+	if hideRes.Code != http.StatusOK {
+		t.Fatalf("hide status=%d: %s", hideRes.Code, hideRes.Body.String())
+	}
+	listRes := httptest.NewRecorder()
+	handler.ServeHTTP(listRes, frontendJSONRequest(t, cookie, http.MethodGet, "/api/frontend/targets", nil))
+	var payload struct {
+		Targets  []frontendTargetSummary `json:"targets"`
+		Excluded []frontendTargetSummary `json:"excluded"`
+	}
+	json.Unmarshal(listRes.Body.Bytes(), &payload)
+	if len(payload.Targets) != 0 || len(payload.Excluded) != 1 || payload.Excluded[0].Dir != overrideDir {
+		t.Fatalf("hidden target not in excluded: targets=%d excluded=%#v", len(payload.Targets), payload.Excluded)
+	}
+
+	// Restore visibility (hidden=false) keeps override dir.
+	showRes := putSettings(map[string]any{"hidden": false})
+	if showRes.Code != http.StatusOK {
+		t.Fatalf("unhide status=%d", showRes.Code)
+	}
+	// Restore default dir via empty string clears override.
+	defRes := putSettings(map[string]any{"dir": ""})
+	if defRes.Code != http.StatusOK {
+		t.Fatalf("reset dir status=%d: %s", defRes.Code, defRes.Body.String())
+	}
+	infoRes = readTarget("/api/services/app/frontend")
+	json.Unmarshal(infoRes.Body.Bytes(), &info)
+	if info.Dir != defaultDist || info.DirCustomized {
+		t.Fatalf("dir after reset = %q customized=%v, want %q", info.Dir, info.DirCustomized, defaultDist)
+	}
+}
+
+func TestFrontendTransferExportPreviewImportRoundTrip(t *testing.T) {
+	handler, _, cookie, _, _ := frontendTestHandler(t)
+	siteRoot := t.TempDir()
+	dirA := filepath.Join(siteRoot, "a")
+	dirB := filepath.Join(siteRoot, "b")
+	ovDir := filepath.Join(siteRoot, "override")
+	os.MkdirAll(dirA, 0o755)
+	os.MkdirAll(dirB, 0o755)
+	os.MkdirAll(ovDir, 0o755)
+	for _, pair := range [][2]string{{"手动A", dirA}, {"手动B", dirB}} {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": pair[0], "dir": pair[1]}))
+		if res.Code != http.StatusCreated {
+			t.Fatalf("create custom status=%d: %s", res.Code, res.Body.String())
+		}
+	}
+	setRes := httptest.NewRecorder()
+	handler.ServeHTTP(setRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/settings", map[string]any{"dir": ovDir, "hidden": true}))
+	if setRes.Code != http.StatusOK {
+		t.Fatalf("set service override status=%d: %s", setRes.Code, setRes.Body.String())
+	}
+
+	exportRes := httptest.NewRecorder()
+	exportReq := httptest.NewRequest(http.MethodGet, "/api/frontend/transfer/export", nil)
+	exportReq.AddCookie(cookie)
+	handler.ServeHTTP(exportRes, exportReq)
+	if exportRes.Code != http.StatusOK || exportRes.Header().Get("Content-Disposition") == "" {
+		t.Fatalf("export failed status=%d header=%q", exportRes.Code, exportRes.Header().Get("Content-Disposition"))
+	}
+	var doc frontendTransferDocument
+	if err := json.Unmarshal(exportRes.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Kind != frontendTransferKind || doc.Version != frontendTransferVersion || len(doc.CustomTargets) != 2 || len(doc.ServiceSettings) != 1 {
+		t.Fatalf("unexpected export doc: %#v", doc)
+	}
+
+	// Fresh instance to import into.
+	handler2, _, cookie2, _, _ := frontendTestHandler(t)
+	type previewPayload struct {
+		Added         int                      `json:"added"`
+		Updated       int                      `json:"updated"`
+		Skipped       int                      `json:"skipped"`
+		SettingsCount int                      `json:"settingsCount"`
+		Conflicts     []frontendImportConflict `json:"conflicts"`
+	}
+	postDoc := func(endpoint, query string, body any, useCookie *http.Cookie) *httptest.ResponseRecorder {
+		req := frontendJSONRequest(t, useCookie, http.MethodPost, endpoint+query, body)
+		res := httptest.NewRecorder()
+		handler2.ServeHTTP(res, req)
+		return res
+	}
+
+	pres := postDoc("/api/frontend/transfer/preview", "", doc, cookie2)
+	var pv previewPayload
+	json.Unmarshal(pres.Body.Bytes(), &pv)
+	if pres.Code != http.StatusOK || pv.Added != 2 || pv.SettingsCount != 1 || len(pv.Conflicts) != 0 {
+		t.Fatalf("preview = %#v code=%d body=%s", pv, pres.Code, pres.Body.String())
+	}
+
+	applyRes := postDoc("/api/frontend/transfer/import", "", doc, cookie2)
+	var applied map[string]any
+	json.Unmarshal(applyRes.Body.Bytes(), &applied)
+	if applyRes.Code != http.StatusOK || applied["added"] != float64(2) || applied["settingsApplied"] != float64(1) {
+		t.Fatalf("apply failed code=%d body=%s", applyRes.Code, applyRes.Body.String())
+	}
+	// Check service hidden/dir restored on handler2.
+	listRes2 := httptest.NewRecorder()
+	reqList2 := httptest.NewRequest(http.MethodGet, "/api/frontend/targets", nil)
+	reqList2.AddCookie(cookie2)
+	handler2.ServeHTTP(listRes2, reqList2)
+	var targets2 struct {
+		Targets  []frontendTargetSummary `json:"targets"`
+		Excluded []frontendTargetSummary `json:"excluded"`
+	}
+	json.Unmarshal(listRes2.Body.Bytes(), &targets2)
+	if len(targets2.Targets) != 2 || len(targets2.Excluded) != 1 || targets2.Excluded[0].Dir != ovDir {
+		t.Fatalf("imported targets mismatch: %#v", targets2)
+	}
+
+	// Re-import same doc is idempotent (all custom skipped).
+	again := postDoc("/api/frontend/transfer/preview", "", doc, cookie2)
+	var pv2 previewPayload
+	json.Unmarshal(again.Body.Bytes(), &pv2)
+	if pv2.Added != 0 || pv2.Updated != 0 || pv2.Skipped != 2 {
+		t.Fatalf("expected idempotent skip, got %#v", pv2)
+	}
+
+	// Wrong kind rejected.
+	wrongKind := postDoc("/api/frontend/transfer/preview", "", map[string]any{"kind": "jar-ops-inventory", "version": 1}, cookie2)
+	if wrongKind.Code != http.StatusBadRequest {
+		t.Fatalf("wrong kind status=%d, want 400", wrongKind.Code)
+	}
+
+	// Conflicting item blocks import unless skip is chosen.
+	conflictDoc := doc
+	conflictDoc.CustomTargets = []frontendTransferCustomItem{{Name: "有效新增", Dir: filepath.Join(siteRoot, "c-valid")}} // mkdir needed for parent? parent siteRoot exists; target not exist ok
+	conflictDoc.ServiceSettings = []frontendTransferServiceItem{{ServiceID: "missing-service", Dir: "/nonexistent-x/y"}}
+	conflictPreview := postDoc("/api/frontend/transfer/preview", "", conflictDoc, cookie2)
+	var pv3 previewPayload
+	json.Unmarshal(conflictPreview.Body.Bytes(), &pv3)
+	if len(pv3.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict, got %#v", pv3)
+	}
+	blocked := postDoc("/api/frontend/transfer/import", "", conflictDoc, cookie2)
+	if blocked.Code != http.StatusConflict {
+		t.Fatalf("unskipped conflict apply status=%d, want 409", blocked.Code)
+	}
+	skippedApply := postDoc("/api/frontend/transfer/import", "?onConflict=skip", conflictDoc, cookie2)
+	if skippedApply.Code != http.StatusOK {
+		t.Fatalf("skip conflict apply status=%d: %s", skippedApply.Code, skippedApply.Body.String())
+	}
+
+	unauth := httptest.NewRecorder()
+	handler2.ServeHTTP(unauth, httptest.NewRequest(http.MethodGet, "/api/frontend/transfer/export", nil))
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth export status=%d", unauth.Code)
+	}
+}

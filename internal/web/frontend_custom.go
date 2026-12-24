@@ -16,6 +16,12 @@ import (
 // validateCustomFrontendDir 校验手动登记的前端目录：必须是规范的绝对路径，
 // 上级目录真实存在，目标本身是普通目录或尚未创建，且不与现有应用、前端目录或面板目录冲突。
 func (h *handler) validateCustomFrontendDir(raw string) (string, error) {
+	return h.validateFrontendDir(raw, "", "")
+}
+
+// validateFrontendDir 校验前端发布目录。ignoreCustomID 用于编辑手动地址时跳过自身；
+// ignoreServiceID 用于设置某内置应用的目录覆盖时跳过它自己的默认 front/dist 冲突判断。
+func (h *handler) validateFrontendDir(raw, ignoreCustomID, ignoreServiceID string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || !filepath.IsAbs(raw) || strings.ContainsRune(raw, 0) {
 		return "", fmt.Errorf("请填写服务器上的绝对目录，例如 /data/www/admin/dist")
@@ -51,6 +57,14 @@ func (h *handler) validateCustomFrontendDir(raw string) (string, error) {
 		return "", fmt.Errorf("无法检查目标目录：%v", statErr)
 	}
 
+	var settings map[string]ops.FrontendServiceSetting
+	if h.repository != nil {
+		var setErr error
+		settings, setErr = h.repository.ListFrontendServiceSettings()
+		if setErr != nil {
+			return "", fmt.Errorf("无法读取前端目录配置")
+		}
+	}
 	if h.manager != nil {
 		for _, group := range h.manager.Groups() {
 			for _, service := range h.manager.ServicesInGroup(group) {
@@ -58,8 +72,11 @@ func (h *handler) validateCustomFrontendDir(raw string) (string, error) {
 					if dir == service.AppDir || isPathAncestor(dir, service.AppDir) {
 						return "", fmt.Errorf("不能选择应用目录或其上级目录：%s", service.AppDir)
 					}
-					if pathsOverlap(dir, serviceFrontendDir(service)) {
-						return "", fmt.Errorf("与内置应用「%s」的前端目录冲突", service.Name)
+					if service.ID != ignoreServiceID {
+						effDir := effectiveServiceFrontendDir(service, settings)
+						if pathsOverlap(dir, effDir) {
+							return "", fmt.Errorf("与内置应用「%s」的前端目录（%s）冲突", service.Name, effDir)
+						}
 					}
 				}
 				if service.Script != "" {
@@ -77,6 +94,9 @@ func (h *handler) validateCustomFrontendDir(raw string) (string, error) {
 			return "", fmt.Errorf("无法读取已添加的前端地址")
 		}
 		for _, custom := range customs {
+			if custom.ID == ignoreCustomID {
+				continue
+			}
 			if pathsOverlap(dir, custom.Dir) {
 				return "", fmt.Errorf("与已添加的前端地址「%s」目录冲突", custom.Name)
 			}
@@ -168,6 +188,138 @@ func (h *handler) createCustomFrontend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, customFrontendSummary(target))
+}
+
+func (h *handler) updateCustomFrontend(w http.ResponseWriter, r *http.Request) {
+	if h.repository == nil {
+		writeError(w, http.StatusInternalServerError, "前端地址存储不可用")
+		return
+	}
+	h.frontendTargetsMu.Lock()
+	defer h.frontendTargetsMu.Unlock()
+	if !h.frontendMu.TryLock() {
+		writeError(w, http.StatusConflict, frontendBusyMessage)
+		return
+	}
+	defer h.frontendMu.Unlock()
+	id := r.PathValue("id")
+	if _, err := h.repository.FrontendTarget(id); err != nil {
+		if errors.Is(err, ops.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "前端地址不存在")
+		} else {
+			writeError(w, http.StatusInternalServerError, "读取前端地址失败")
+		}
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+		Dir  string `json:"dir"`
+	}
+	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
+		writeError(w, http.StatusBadRequest, "无效请求")
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" || utf8.RuneCountInString(name) > 64 {
+		writeError(w, http.StatusBadRequest, "请填写 1 到 64 个字符的名称")
+		return
+	}
+	dir, err := h.validateFrontendDir(body.Dir, id, "")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := h.repository.UpdateFrontendTarget(id, ops.FrontendTargetInput{Name: name, Dir: dir})
+	if err != nil {
+		switch {
+		case errors.Is(err, ops.ErrInvalidInput):
+			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ops.ErrInvalidInput.Error()+": "))
+		case errors.Is(err, ops.ErrAlreadyExists):
+			writeError(w, http.StatusConflict, "该前端目录已添加")
+		case errors.Is(err, ops.ErrNotFound):
+			writeError(w, http.StatusNotFound, "前端地址不存在")
+		default:
+			log.Printf("update frontend target: %v", err)
+			writeError(w, http.StatusInternalServerError, "保存前端地址修改失败")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, customFrontendSummary(updated))
+}
+
+func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Request) {
+	service, ok := h.manager.Service(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "应用不存在")
+		return
+	}
+	if service.AppDir == "" {
+		writeError(w, http.StatusConflict, "仅内置管理的应用支持前端发布")
+		return
+	}
+	if h.repository == nil {
+		writeError(w, http.StatusInternalServerError, "前端地址存储不可用")
+		return
+	}
+	h.frontendTargetsMu.Lock()
+	defer h.frontendTargetsMu.Unlock()
+	if !h.frontendMu.TryLock() {
+		writeError(w, http.StatusConflict, frontendBusyMessage)
+		return
+	}
+	defer h.frontendMu.Unlock()
+	var body struct {
+		Dir    *string `json:"dir"`
+		Hidden *bool   `json:"hidden"`
+	}
+	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
+		writeError(w, http.StatusBadRequest, "无效请求")
+		return
+	}
+	settings, err := h.repository.ListFrontendServiceSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取前端目录设置失败")
+		return
+	}
+	current := settings[service.ID]
+	dir := current.Dir
+	hidden := current.Hidden
+	if body.Dir != nil {
+		dir = strings.TrimSpace(*body.Dir)
+	}
+	if body.Hidden != nil {
+		hidden = *body.Hidden
+	}
+	defaultDir := serviceFrontendDir(service)
+	if dir != "" {
+		if filepath.Clean(dir) == defaultDir {
+			dir = ""
+		} else {
+			resolved, validErr := h.validateFrontendDir(dir, "", service.ID)
+			if validErr != nil {
+				writeError(w, http.StatusBadRequest, validErr.Error())
+				return
+			}
+			dir = resolved
+			if dir == defaultDir {
+				dir = ""
+			}
+		}
+	}
+	saved, err := h.repository.UpsertFrontendServiceSetting(service.ID, dir, hidden)
+	if err != nil {
+		if errors.Is(err, ops.ErrInvalidInput) {
+			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ops.ErrInvalidInput.Error()+": "))
+		} else {
+			log.Printf("save service frontend setting: %v", err)
+			writeError(w, http.StatusInternalServerError, "保存前端目录设置失败")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"serviceId": service.ID, "dir": effectiveServiceFrontendDir(service, map[string]ops.FrontendServiceSetting{service.ID: saved}),
+		"hidden": saved.Hidden, "dirCustomized": saved.Dir != "",
+	})
 }
 
 func (h *handler) deleteCustomFrontend(w http.ResponseWriter, r *http.Request) {

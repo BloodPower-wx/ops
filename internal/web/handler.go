@@ -104,8 +104,13 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	mux.Handle("POST /api/panel/update/restart", h.requireSession(http.HandlerFunc(h.restartPanel)))
 	// 前端发布：上传 zip 后替换 <应用目录>/front/dist，旧版本按时间戳备份。
 	mux.Handle("GET /api/frontend/targets", h.requireSession(http.HandlerFunc(h.frontendTargets)))
+	mux.Handle("GET /api/frontend/transfer/export", h.requireSession(http.HandlerFunc(h.exportFrontendTransfer)))
+	mux.Handle("POST /api/frontend/transfer/preview", h.requireSession(http.HandlerFunc(h.previewFrontendTransfer)))
+	mux.Handle("POST /api/frontend/transfer/import", h.requireSession(http.HandlerFunc(h.importFrontendTransfer)))
 	mux.Handle("POST /api/frontend/custom", h.requireSession(http.HandlerFunc(h.createCustomFrontend)))
 	mux.Handle("GET /api/frontend/custom/{id}", h.requireSession(http.HandlerFunc(h.customFrontendInfo)))
+	mux.Handle("PUT /api/frontend/custom/{id}", h.requireSession(http.HandlerFunc(h.updateCustomFrontend)))
+	mux.Handle("PUT /api/services/{id}/frontend/settings", h.requireSession(http.HandlerFunc(h.saveServiceFrontendSettings)))
 	mux.Handle("DELETE /api/frontend/custom/{id}", h.requireSession(http.HandlerFunc(h.deleteCustomFrontend)))
 	mux.Handle("POST /api/frontend/custom/{id}/deploy", h.requireSession(http.HandlerFunc(h.deployCustomFrontend)))
 	mux.Handle("GET /api/services/{id}/frontend", h.requireSession(http.HandlerFunc(h.frontendInfo)))

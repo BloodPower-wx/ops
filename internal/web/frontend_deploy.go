@@ -51,19 +51,20 @@ type frontendBackupInfo struct {
 }
 
 type frontendTargetSummary struct {
-	Kind         string     `json:"kind"`
-	TargetID     string     `json:"targetId"`
-	ServiceID    string     `json:"serviceId,omitempty"`
-	CustomID     string     `json:"customId,omitempty"`
-	ServiceName  string     `json:"serviceName,omitempty"`
-	Name         string     `json:"name"`
-	GroupID      string     `json:"groupId,omitempty"`
-	GroupName    string     `json:"groupName,omitempty"`
-	AppDir       string     `json:"appDir,omitempty"`
-	Dir          string     `json:"dir"`
-	RelativePath string     `json:"relativePath,omitempty"`
-	DistExists   bool       `json:"distExists"`
-	DistModified *time.Time `json:"distModified,omitempty"`
+	Kind          string     `json:"kind"`
+	TargetID      string     `json:"targetId"`
+	ServiceID     string     `json:"serviceId,omitempty"`
+	CustomID      string     `json:"customId,omitempty"`
+	ServiceName   string     `json:"serviceName,omitempty"`
+	Name          string     `json:"name"`
+	GroupID       string     `json:"groupId,omitempty"`
+	GroupName     string     `json:"groupName,omitempty"`
+	AppDir        string     `json:"appDir,omitempty"`
+	Dir           string     `json:"dir"`
+	DirCustomized bool       `json:"dirCustomized,omitempty"`
+	RelativePath  string     `json:"relativePath,omitempty"`
+	DistExists    bool       `json:"distExists"`
+	DistModified  *time.Time `json:"distModified,omitempty"`
 }
 
 type frontendTargetInfo struct {
@@ -122,21 +123,51 @@ func applyFrontendDistState(summary *frontendTargetSummary) {
 	}
 }
 
-func frontendSummary(service ops.Service, groupID, groupName string) frontendTargetSummary {
+func frontendSummary(service ops.Service, groupID, groupName, dir string) frontendTargetSummary {
+	if dir == "" {
+		dir = serviceFrontendDir(service)
+	}
 	summary := frontendTargetSummary{
-		Kind:         "service",
-		TargetID:     service.ID,
-		ServiceID:    service.ID,
-		ServiceName:  service.Name,
-		Name:         service.Name,
-		GroupID:      groupID,
-		GroupName:    groupName,
-		AppDir:       service.AppDir,
-		Dir:          serviceFrontendDir(service),
-		RelativePath: frontendRelativeDist,
+		Kind:          "service",
+		TargetID:      service.ID,
+		ServiceID:     service.ID,
+		ServiceName:   service.Name,
+		Name:          service.Name,
+		GroupID:       groupID,
+		GroupName:     groupName,
+		AppDir:        service.AppDir,
+		Dir:           dir,
+		DirCustomized: dir != serviceFrontendDir(service),
+		RelativePath:  frontendRelativeDist,
 	}
 	applyFrontendDistState(&summary)
 	return summary
+}
+
+func effectiveServiceFrontendDir(service ops.Service, settings map[string]ops.FrontendServiceSetting) string {
+	if setting, ok := settings[service.ID]; ok && setting.Dir != "" {
+		return setting.Dir
+	}
+	return serviceFrontendDir(service)
+}
+
+func (h *handler) serviceFrontendSettings() (map[string]ops.FrontendServiceSetting, error) {
+	if h.repository == nil {
+		return map[string]ops.FrontendServiceSetting{}, nil
+	}
+	return h.repository.ListFrontendServiceSettings()
+}
+
+func (h *handler) effectiveServiceDirAndDisplay(service ops.Service) (string, string, error) {
+	settings, err := h.serviceFrontendSettings()
+	if err != nil {
+		return "", "", err
+	}
+	dir := effectiveServiceFrontendDir(service, settings)
+	if dir == serviceFrontendDir(service) {
+		return dir, frontendRelativeDist, nil
+	}
+	return dir, dir, nil
 }
 
 func customFrontendSummary(target ops.FrontendTarget) frontendTargetSummary {
@@ -153,12 +184,24 @@ func customFrontendSummary(target ops.FrontendTarget) frontendTargetSummary {
 
 func (h *handler) frontendTargets(w http.ResponseWriter, r *http.Request) {
 	targets := make([]frontendTargetSummary, 0)
+	excluded := make([]frontendTargetSummary, 0)
+	settings, err := h.serviceFrontendSettings()
+	if err != nil {
+		log.Printf("list frontend service settings: %v", err)
+		writeError(w, http.StatusInternalServerError, "无法读取前端目录设置")
+		return
+	}
 	for _, group := range h.manager.Groups() {
 		for _, service := range h.manager.ServicesInGroup(group) {
 			if service.AppDir == "" {
 				continue
 			}
-			targets = append(targets, frontendSummary(service, group.ID, group.Name))
+			summary := frontendSummary(service, group.ID, group.Name, effectiveServiceFrontendDir(service, settings))
+			if setting, ok := settings[service.ID]; ok && setting.Hidden {
+				excluded = append(excluded, summary)
+				continue
+			}
+			targets = append(targets, summary)
 		}
 	}
 	if h.repository != nil {
@@ -172,7 +215,7 @@ func (h *handler) frontendTargets(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, customFrontendSummary(custom))
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "maxUploadBytes": h.maxFrontendUploadBytes()})
+	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "excluded": excluded, "maxUploadBytes": h.maxFrontendUploadBytes()})
 }
 
 func (h *handler) frontendInfo(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +235,12 @@ func (h *handler) frontendInfo(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	writeJSON(w, http.StatusOK, h.buildFrontendInfo(frontendSummary(service, service.GroupID, groupName)))
+	settings, err := h.serviceFrontendSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取前端目录设置失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.buildFrontendInfo(frontendSummary(service, service.GroupID, groupName, effectiveServiceFrontendDir(service, settings))))
 }
 
 func (h *handler) buildFrontendInfo(summary frontendTargetSummary) frontendTargetInfo {
@@ -285,12 +333,17 @@ func (h *handler) deployFrontend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "仅内置管理的应用支持前端发布")
 		return
 	}
+	dir, displayPath, err := h.effectiveServiceDirAndDisplay(service)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取前端目录设置失败")
+		return
+	}
 	h.runFrontendDeploy(w, r, frontendDeployTarget{
 		Kind:        "service",
 		ServiceID:   service.ID,
 		Name:        service.Name,
-		Dir:         serviceFrontendDir(service),
-		DisplayPath: frontendRelativeDist,
+		Dir:         dir,
+		DisplayPath: displayPath,
 		AppDir:      service.AppDir,
 	})
 }
@@ -323,7 +376,8 @@ func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, target
 	base := filepath.Base(target.Dir)
 	var parent *os.File
 	var err error
-	if target.Kind == "service" {
+	// 默认位置才允许自动创建 <appDir>/front；改过的自定义目录必须走自身上级目录句柄。
+	if target.Kind == "service" && parentPath == filepath.Join(target.AppDir, frontendDirName) {
 		parent, err = openOrCreateFrontendDir(target.AppDir)
 	} else {
 		parent, err = openFrontendParentDir(parentPath)
@@ -830,12 +884,17 @@ func (h *handler) restoreFrontend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "仅内置管理的应用支持前端发布")
 		return
 	}
+	dir, displayPath, err := h.effectiveServiceDirAndDisplay(service)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取前端目录设置失败")
+		return
+	}
 	h.runFrontendRestore(w, r, frontendDeployTarget{
 		Kind:        "service",
 		ServiceID:   service.ID,
 		Name:        service.Name,
-		Dir:         serviceFrontendDir(service),
-		DisplayPath: frontendRelativeDist,
+		Dir:         dir,
+		DisplayPath: displayPath,
 		AppDir:      service.AppDir,
 	})
 }
@@ -926,7 +985,8 @@ func (h *handler) restoreFrontendBackup(ctx context.Context, target frontendDepl
 	base := filepath.Base(target.Dir)
 	var parent *os.File
 	var err error
-	if target.Kind == "service" {
+	// 默认位置使用 <appDir>/front 只读句柄（不创建）；改过目录的应用按自身目录所在上级目录打开。
+	if target.Kind == "service" && parentPath == filepath.Join(target.AppDir, frontendDirName) {
 		// 还原是只读场景：不调用 openOrCreateFrontendDir，避免在无历史目录时凭空创建 front。
 		parent, _, err = openAppDir(target.AppDir, frontendDirName)
 		if err != nil {
@@ -1233,9 +1293,14 @@ func (h *handler) resolveFrontendFileTarget(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusConflict, "仅内置管理的应用支持前端发布")
 		return frontendDeployTarget{}, false
 	}
+	dir, displayPath, err := h.effectiveServiceDirAndDisplay(service)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取前端目录设置失败")
+		return frontendDeployTarget{}, false
+	}
 	return frontendDeployTarget{
 		Kind: "service", ServiceID: service.ID, Name: service.Name,
-		Dir: serviceFrontendDir(service), DisplayPath: frontendRelativeDist, AppDir: service.AppDir,
+		Dir: dir, DisplayPath: displayPath, AppDir: service.AppDir,
 	}, true
 }
 
