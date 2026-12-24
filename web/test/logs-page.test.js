@@ -412,3 +412,15 @@ test('reloading one pane log does not wipe another pane cached history in the sa
   assert.deepEqual(Array.from(page.pane('a').lines), ['a-fresh-1', 'a-fresh-2'])
   assert.deepEqual(Array.from(page.pane('b').lines), ['b1', 'b2', 'b3', 'b4'])
 })
+
+test('auto-wrap toggle sits before pause and is removed from the more menu', () => {
+  const page = readFileSync(new URL('../src/LogsPage.vue', import.meta.url), 'utf8')
+  const tools = page.match(/<div class="logs-pane-head-tools">([\s\S]*?)<\/div>/)[1]
+  const wrap = tools.match(/<Button[^>]*@click="pane\(service\.id\)\.wrap = !pane\(service\.id\)\.wrap"[^>]*>自动换行<\/Button>/)
+  assert.ok(wrap, 'auto-wrap toggle should be a toolbar button')
+  assert.match(wrap[0], /:aria-pressed="pane\(service\.id\)\.wrap"/)
+  assert.match(wrap[0], /:class="{ 'is-active': pane\(service\.id\)\.wrap }"/)
+  assert.ok(tools.indexOf('>自动换行</Button>') < tools.indexOf("{{ pane(service.id).paused ? '继续' : '暂停' }}"), 'auto-wrap should precede pause')
+  assert.doesNotMatch(page, /logs-more-check/)
+  assert.doesNotMatch(page, /type="checkbox"\s*\/>自动换行/)
+})

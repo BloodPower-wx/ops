@@ -142,6 +142,32 @@ test('configuration diff identifies added, removed, and unchanged lines', async 
  assert.deepEqual(diffLines('one\ntwo\nthree', 'one\nnew\nthree').map(item => [item.type, item.text]), [['same','one'], ['remove','two'], ['add','new'], ['same','three']])
 })
 
+test('side-by-side diff pairs changed lines with character-level inline highlights', async () => {
+ const { sideBySideDiff } = await import('../src/domain.js')
+ const before = 'user root;\n#error_log  logs/error.log  notice;\n#pid        logs/nginx.pid;\nevents {}'
+ const after = 'user root;\n#error_log  logs/error.log;\n#pid        logs/nginx.pid;\nevents {}'
+ const rows = sideBySideDiff(before, after)
+ assert.deepEqual(rows.map(row => row.type), ['same', 'change', 'same', 'same'])
+ assert.deepEqual(rows.map(row => [row.left.num, row.right.num]), [[1, 1], [2, 2], [3, 3], [4, 4]])
+ const changed = rows[1]
+ assert.equal(changed.left.segments.map(part => part.text).join(''), '#error_log  logs/error.log  notice;')
+ assert.equal(changed.right.segments.map(part => part.text).join(''), '#error_log  logs/error.log;')
+ assert.ok(changed.left.segments.some(part => part.changed && part.text.includes('notice')), 'removed text is highlighted on the left')
+ assert.ok(changed.right.segments.every(part => !part.changed), 'right keeps only the unchanged prefix and suffix')
+})
+
+test('side-by-side diff keeps unpaired removals and additions on their own side', async () => {
+ const { sideBySideDiff } = await import('../src/domain.js')
+ const rows = sideBySideDiff('a\nb\nc', 'a\nX\nY\nc')
+ assert.deepEqual(rows.map(row => row.type), ['same', 'change', 'add', 'same'])
+ assert.equal(rows[1].left.segments.map(part => part.text).join(''), 'b')
+ assert.equal(rows[1].right.segments.map(part => part.text).join(''), 'X')
+ assert.equal(rows[2].left.num, '')
+ assert.equal(rows[2].right.num, 3)
+ assert.equal(rows[2].right.segments[0].text, 'Y')
+ assert.deepEqual(sideBySideDiff('', '').map(row => row.type), [])
+})
+
 test('lifecycle log links open distinct applications in order and cap at four panes', async () => {
   const { logsPathForServices } = await import('../src/domain.js')
   assert.equal(logsPathForServices(['a', 'a', 'b']), '/logs?app=a&app=b')

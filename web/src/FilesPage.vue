@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { activityJobPath, diffLines, formatJobTime } from './domain.js'
 import { flattenTree } from './fileTree.js'
+import DiffView from './DiffView.vue'
 import JarUploadDialog from './JarUploadDialog.vue'
 import UiIcon from './UiIcon.vue'
 const emit = defineEmits(['dirty-change', 'uploading-change', 'restore-jar', 'refresh-jobs', 'navigate'])
@@ -244,7 +245,7 @@ onBeforeUnmount(() => {
         <p v-if="!current.preview">文件较大或不是 UTF-8 文本，无法预览。</p><template v-else>
           <p v-if="current.mixed" class="field-hint">文件包含混合换行格式，仅供查看。</p>
           <div v-if="!review" class="file-input"><textarea v-model="draft" :readonly="!editable || busy" spellcheck="false" aria-label="文件内容" /></div>
-          <div v-else class="file-diff" aria-label="修改对比"><div class="diff-head"><strong>原文件</strong><strong>修改后</strong></div><div v-for="(row, index) in diffRows" :key="index" class="diff-row" :class="'diff-' + row.type"><code :class="{ 'diff-blank': row.type === 'add' }"><span>{{ row.left }}</span><b v-if="row.type === 'remove'" aria-label="删除">− </b>{{ row.type === 'add' ? '' : row.text }}</code><code :class="{ 'diff-blank': row.type === 'remove' }"><span>{{ row.right }}</span><b v-if="row.type === 'add'" aria-label="新增">+ </b>{{ row.type === 'remove' ? '' : row.text }}</code></div></div>
+          <DiffView v-else :before="original" :after="draft" left-label="原文件" right-label="修改后" title="差异" />
           <div v-if="editable" class="file-actions"><button type="button" class="button button-secondary" :disabled="busy" @click="restore">载入上一版</button><button v-if="review" type="button" class="button button-secondary" :disabled="busy" @click="review = false">返回编辑</button><button v-if="!review" type="button" class="button button-primary" :disabled="busy || !dirty" @click="inspect">审阅差异</button><button v-else type="button" class="button button-primary" :disabled="busy" @click="save">确认写入</button></div>
         </template></template></section>
     </div>

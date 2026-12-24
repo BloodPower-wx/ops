@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import DiffView from './DiffView.vue'
 import NginxEditor from './NginxEditor.vue'
 import OpsDialog from './OpsDialog.vue'
 import UiIcon from './UiIcon.vue'
@@ -56,6 +57,8 @@ const backups = ref([])
 const historyLoading = ref(false)
 const historyPreview = ref(null)
 const historyPreviewLoading = ref(false)
+const historyView = ref('content') // 'content' | 'diff'
+const historyCopied = ref(false)
 
 const wizardOpen = ref(false)
 const wizardError = ref('')
@@ -120,6 +123,13 @@ const diffRows = computed(() => {
     right: row.type === 'remove' ? '' : ++right,
   }))
 })
+// 历史版本与当前文件的差异统计：以历史版本为基准（左），显示当前文件相对历史的新增/删除行数。
+const historyDiffStats = computed(() => {
+  if (!historyPreview.value) return { add: 0, remove: 0 }
+  const rows = diffLines(historyPreview.value.content, original.value)
+  return { add: rows.filter(row => row.type === 'add').length, remove: rows.filter(row => row.type === 'remove').length }
+})
+const historyMatchesCurrent = computed(() => Boolean(historyPreview.value) && historyDiffStats.value.add === 0 && historyDiffStats.value.remove === 0)
 const wizardBlock = computed(() => {
   try {
     return { text: buildServerBlock(wizard), error: '' }
@@ -212,6 +222,17 @@ function formatTime(value) {
   if (!value) return ''
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN')
+}
+function formatRelativeTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const diff = Date.now() - date.getTime()
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`
+  return formatTime(value).split(' ')[0]
 }
 function sourceLabel(source) {
   return ({ config: '配置指定', auto: '自动识别', path: 'PATH 查找' })[source] ?? ''
@@ -629,11 +650,14 @@ async function openHistory() {
   historyOpen.value = true
   backups.value = []
   historyPreview.value = null
+  historyView.value = 'content'
+  historyCopied.value = false
   historyLoading.value = true
   error.value = ''
   try {
     const data = await props.request(`/api/nginx/file/history?path=${encodeURIComponent(currentPath.value)}`)
     backups.value = data.backups ?? []
+    if (backups.value.length) await previewBackup(backups.value[0])
   } catch (cause) {
     error.value = cause.message
     historyOpen.value = false
@@ -645,6 +669,7 @@ async function openHistory() {
 async function previewBackup(backup) {
   if (historyPreviewLoading.value) return
   historyPreviewLoading.value = true
+  historyCopied.value = false
   try {
     const data = await props.request(`/api/nginx/file/history/content?path=${encodeURIComponent(currentPath.value)}&id=${encodeURIComponent(backup.id)}`)
     historyPreview.value = { ...backup, content: data.content }
@@ -652,6 +677,16 @@ async function previewBackup(backup) {
     error.value = cause.message
   } finally {
     historyPreviewLoading.value = false
+  }
+}
+
+async function copyHistoryContent() {
+  if (!historyPreview.value?.content) return
+  try {
+    await navigator.clipboard?.writeText(historyPreview.value.content)
+    historyCopied.value = true
+  } catch {
+    error.value = '复制失败，请手动选中内容复制。'
   }
 }
 
@@ -665,7 +700,7 @@ function loadBackupToDraft() {
 
 async function restoreBackup(backup) {
   if (busy.value || !current.value?.preview) return
-  if (!window.confirm('恢复该历史版本会覆盖当前文件，当前内容会先存入历史。确定继续？')) return
+  if (!window.confirm('恢复该历史版本会覆盖当前文件，当前内容会先自动存入历史。恢复后仍需测试配置并重载才会生效。确定继续？')) return
   busy.value = 'restore'
   error.value = ''
   notice.value = ''
@@ -1034,17 +1069,7 @@ onBeforeUnmount(() => {
           <template v-else>对比服务器已保存内容与当前草稿：新增 {{ diffStats.add }} 行，删除 {{ diffStats.remove }} 行。</template>
         </p>
         <div class="nginx-diff-box">
-          <table v-if="diffRows.length" class="nginx-diff-table">
-            <tbody>
-              <tr v-for="(row, index) in diffRows" :key="index" :class="`is-${row.type}`">
-                <td class="nginx-diff-num">{{ row.left }}</td>
-                <td class="nginx-diff-num">{{ row.right }}</td>
-                <td class="nginx-diff-sign">{{ row.type === 'add' ? '+' : row.type === 'remove' ? '-' : '' }}</td>
-                <td class="nginx-diff-text">{{ row.text }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <p v-else class="field-hint nginx-diff-empty">当前草稿与基准内容一致，没有差异。</p>
+          <DiffView :before="original" :after="draft" left-label="服务器当前内容" right-label="当前草稿" title="差异" empty-text="当前草稿与基准内容一致，没有差异。" />
         </div>
         <div class="modal-actions">
           <Button variant="outline" :disabled="Boolean(busy)" @click="reviewOpen = false">继续编辑</Button>
@@ -1056,24 +1081,41 @@ onBeforeUnmount(() => {
 
     <OpsDialog v-if="historyOpen" class="nginx-history-modal" labelledby="nginx-history-title" :busy="Boolean(busy)" @close="historyOpen = false">
       <section class="modal-section nginx-flex-modal">
-        <h2 id="nginx-history-title">历史版本 · {{ currentPath }}</h2>
-        <p class="field-hint">每次保存或恢复前都会把旧内容存为历史，每个文件最多保留 10 个版本。</p>
+        <div class="nginx-modal-head">
+          <h2 id="nginx-history-title">历史版本 · {{ currentPath }}</h2>
+          <p class="field-hint">每次保存或恢复前都会把旧内容存为历史，每个文件最多保留 10 个版本<template v-if="backups.length">（当前 {{ backups.length }} 个）</template>。</p>
+        </div>
         <p v-if="historyLoading" class="field-hint">正在加载…</p>
         <p v-else-if="!backups.length" class="field-hint">还没有历史版本，保存一次后才会产生。</p>
         <div v-else class="nginx-history-layout">
-          <ul class="nginx-history-list">
+          <ul class="nginx-history-list" aria-label="历史版本列表">
             <li v-for="backup in backups" :key="backup.id">
               <button type="button" class="nginx-history-row" :class="{ selected: historyPreview?.id === backup.id }" @click="previewBackup(backup)">
-                <span>{{ formatTime(backup.time) }}</span><small>{{ formatBytes(backup.size) }}</small>
+                <span class="nginx-history-time" :title="formatTime(backup.time)">{{ formatRelativeTime(backup.time) }}</span>
+                <small>{{ formatBytes(backup.size) }}</small>
               </button>
             </li>
           </ul>
           <div class="nginx-history-preview">
             <template v-if="historyPreview">
               <div class="nginx-history-preview-head">
-                <strong>{{ formatTime(historyPreview.time) }}</strong><span>{{ formatBytes(historyPreview.size) }}</span>
+                <div class="nginx-history-preview-meta">
+                  <strong :title="formatTime(historyPreview.time)">{{ formatTime(historyPreview.time) }}</strong>
+                  <span>{{ formatBytes(historyPreview.size) }}</span>
+                  <span v-if="historyMatchesCurrent" class="nginx-history-current-tag">与当前一致</span>
+                  <span v-else class="nginx-history-diff-tag">+{{ historyDiffStats.add }} / -{{ historyDiffStats.remove }}</span>
+                </div>
+                <div class="nginx-history-tools">
+                  <button type="button" class="nginx-history-tool" :class="{ selected: historyView === 'content' }" @click="historyView = 'content'">原文</button>
+                  <button type="button" class="nginx-history-tool" :class="{ selected: historyView === 'diff' }" @click="historyView = 'diff'">对比当前</button>
+                  <button type="button" class="nginx-history-tool" :disabled="!historyPreview.content" @click="copyHistoryContent">{{ historyCopied ? '已复制' : '复制' }}</button>
+                </div>
               </div>
-              <pre>{{ historyPreview.content }}</pre>
+              <div v-if="historyView === 'diff'" class="nginx-diff-box nginx-history-diff">
+                <DiffView :before="historyPreview.content" :after="original" left-label="所选历史版本" right-label="当前文件" title="差异" empty-text="该版本与当前文件内容一致，没有差异。" />
+              </div>
+              <div v-else class="nginx-history-editor"><NginxEditor :model-value="historyPreview.content" readonly /></div>
+              <p class="field-hint nginx-history-note">「载入草稿」只把内容填入编辑器，需再保存并测试；「恢复此版本」直接覆盖服务器文件，当前内容会先存入历史。</p>
               <div class="nginx-history-actions">
                 <button type="button" class="button button-secondary button-small" :disabled="Boolean(busy) || !current?.preview" @click="loadBackupToDraft">载入草稿</button>
                 <button type="button" class="button button-primary button-small" :disabled="Boolean(busy) || !current?.preview" @click="restoreBackup(historyPreview)">恢复此版本</button>
@@ -1295,14 +1337,7 @@ onBeforeUnmount(() => {
 .nginx-modal-head { flex: 0 0 auto; }
 .nginx-flex-modal .modal-actions, .nginx-modal-foot { flex: 0 0 auto; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 .nginx-modal-error { flex: 0 0 auto; margin-top: 8px; }
-.nginx-diff-box { flex: 1 1 auto; min-height: 140px; max-height: none; margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: auto; overscroll-behavior: contain; background: var(--surface); font-family: var(--mono); font-size: 12px; }
-.nginx-diff-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.nginx-diff-table tr.is-add { background: var(--green-soft); }
-.nginx-diff-table tr.is-remove { background: var(--danger-soft); }
-.nginx-diff-num { width: 44px; padding: 2px 6px; color: var(--muted); text-align: right; user-select: none; border-right: 1px solid var(--line); }
-.nginx-diff-sign { width: 24px; text-align: center; color: var(--secondary); user-select: none; }
-.nginx-diff-text { padding: 2px 10px 2px 0; white-space: pre-wrap; word-break: break-all; color: var(--ink); }
-.nginx-diff-empty { padding: 24px; text-align: center; }
+.nginx-diff-box { flex: 1 1 auto; min-height: 140px; max-height: none; margin-top: 10px; display: flex; overflow: hidden; }
 
 .nginx-history-layout { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 12px; margin-top: 12px; }
 .nginx-history-list { display: grid; align-content: start; gap: 4px; margin: 0; padding: 0; list-style: none; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -1310,9 +1345,21 @@ onBeforeUnmount(() => {
 .nginx-history-row:hover { background: var(--hover); }
 .nginx-history-row.selected { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .nginx-history-row small { color: var(--muted); }
+.nginx-history-time { font-weight: 500; }
 .nginx-history-preview { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; overflow: hidden; }
-.nginx-history-preview-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--secondary); }
-.nginx-history-preview pre { flex: 1 1 auto; min-height: 120px; max-height: none; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); font-size: 12px; white-space: pre; overflow: auto; }
+.nginx-history-preview-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--secondary); }
+.nginx-history-preview-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.nginx-history-current-tag { padding: 2px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: 11px; }
+.nginx-history-diff-tag { padding: 2px 6px; border-radius: 4px; background: var(--tint); color: var(--secondary); font-size: 11px; font-family: var(--mono); }
+.nginx-history-tools { display: flex; align-items: center; gap: 3px; }
+.nginx-history-tool { padding: 3px 8px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--secondary); font-size: 12px; cursor: pointer; }
+.nginx-history-tool:hover:not(:disabled) { background: var(--hover); }
+.nginx-history-tool.selected { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.nginx-history-tool:disabled { color: var(--muted); cursor: not-allowed; }
+.nginx-history-editor { flex: 1 1 auto; min-height: 120px; max-height: none; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow: hidden; }
+.nginx-history-diff { flex: 1 1 auto; min-height: 120px; max-height: none; margin-top: 0; }
+.nginx-history-diff > .diff-view { border: 0; border-radius: 0; }
+.nginx-history-note { flex: 0 0 auto; }
 .nginx-history-actions { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 8px; }
 
 /* 新增站点：紧凑两列表单，宽字段跨两列，避免每行一个输入框把弹窗撑高。 */

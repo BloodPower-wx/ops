@@ -164,6 +164,65 @@ export function diffLines(before, after) {
   return result
 }
 
+// Inline diff for one paired changed line: keeps the common prefix and suffix,
+// highlights the differing middle as one contiguous block on each side.
+function inlineSegments(a, b) {
+  if (a === b) return { left: textParts(a), right: textParts(b) }
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
+  let suffix = 0
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++
+  const split = (text, changed) => {
+    const parts = []
+    if (prefix) parts.push({ text: text.slice(0, prefix), changed: false })
+    const middle = text.slice(prefix, text.length - suffix)
+    if (middle) parts.push({ text: middle, changed: true })
+    if (suffix) parts.push({ text: text.slice(text.length - suffix), changed: false })
+    return parts
+  }
+  return { left: split(a), right: split(b) }
+}
+function textParts(text) { return text ? [{ text, changed: false }] : [] }
+
+// Side-by-side diff: groups consecutive remove/add runs into paired change rows with
+// inline highlights, keeping unpaired removals/additions on their own side.
+export function sideBySideDiff(before, after) {
+  if (before === after) return []
+  const ops = diffLines(before, after)
+  const plain = text => [{ text, changed: false }]
+  const rows = []
+  let left = 0, right = 0, i = 0
+  while (i < ops.length) {
+    if (ops[i].type === 'same') {
+      left++; right++
+      rows.push({ type: 'same', left: { num: left, segments: plain(ops[i].text) }, right: { num: right, segments: plain(ops[i].text) } })
+      i++
+      continue
+    }
+    const removed = [], added = []
+    while (i < ops.length && ops[i].type !== 'same') {
+      if (ops[i].type === 'remove') removed.push(ops[i].text)
+      else added.push(ops[i].text)
+      i++
+    }
+    const paired = Math.min(removed.length, added.length)
+    for (let k = 0; k < paired; k++) {
+      left++; right++
+      const inline = inlineSegments(removed[k], added[k])
+      rows.push({ type: 'change', left: { num: left, segments: inline.left }, right: { num: right, segments: inline.right } })
+    }
+    for (let k = paired; k < removed.length; k++) {
+      left++
+      rows.push({ type: 'remove', left: { num: left, segments: plain(removed[k]) }, right: { num: '', segments: [] } })
+    }
+    for (let k = paired; k < added.length; k++) {
+      right++
+      rows.push({ type: 'add', left: { num: '', segments: [] }, right: { num: right, segments: plain(added[k]) } })
+    }
+  }
+  return rows
+}
+
 export function actionLabel(action) {
   return {
     start: '启动', stop: '停止', restart: '重启', 'use-builtin': '切换为内置管理',

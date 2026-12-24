@@ -12,13 +12,15 @@ function loadPage(request) {
   const mounted = []
   const emitted = []
   const confirmations = []
-  const state = runInNewContext(`${setup}\n;({ status, files, currentPath, current, original, draft, error, notice, errorLine, busy, reloadable, restartable, reloadHint, lastTest, testWarnList, testIssueItems, testBannerTone, currentNotLoaded, wizardDuplicateNames, outline, visibleOutline, outlineQuery, outlineScope, crumbs, wizard, wizardTarget, wizardError, wizardBlock, dirty, dirtyPaths, hasUnsaved, reviewOpen, conflictActive, diffStats, historyOpen, backups, historyPreview, actionFailure, saveAndTestBusy, externalChanged, searchMode, contentQuery, contentResults, openFile, save, saveAllDirty, saveAndTest, restartNginx, discardDraftToOriginal, testConfig, reloadNginx, formatDraft, jumpToError, openWizard, applyWizard, openHistory, previewBackup, loadBackupToDraft, refreshAll, runContentSearch, jumpToSearchHit, checkExternalChange, recoverTestAndStart })`, {
+  const copied = []
+  const state = runInNewContext(`${setup}\n;({ status, files, currentPath, current, original, draft, error, notice, errorLine, busy, reloadable, restartable, reloadHint, lastTest, testWarnList, testIssueItems, testBannerTone, currentNotLoaded, wizardDuplicateNames, outline, visibleOutline, outlineQuery, outlineScope, crumbs, wizard, wizardTarget, wizardError, wizardBlock, dirty, dirtyPaths, hasUnsaved, reviewOpen, conflictActive, diffStats, historyOpen, backups, historyPreview, historyView, historyDiffStats, historyMatchesCurrent, historyCopied, formatRelativeTime, copyHistoryContent, actionFailure, saveAndTestBusy, externalChanged, searchMode, contentQuery, contentResults, openFile, save, saveAllDirty, saveAndTest, restartNginx, discardDraftToOriginal, testConfig, reloadNginx, formatDraft, jumpToError, openWizard, applyWizard, openHistory, previewBackup, loadBackupToDraft, restoreBackup, refreshAll, runContentSearch, jumpToSearchHit, checkExternalChange, recoverTestAndStart })`, {
     ref, computed, reactive, watch, nextTick, diffLines,
     NGINX_SNIPPETS, breadcrumbAt, buildServerBlock, formatNginx, insertServerBlock, parseOutline,
     defineProps: () => ({ request }),
     defineEmits: () => (name, value) => emitted.push([name, value]),
     onMounted: callback => mounted.push(callback),
     onBeforeUnmount() {},
+    navigator: { clipboard: { writeText: async value => { copied.push(value) } } },
     window: {
       confirm: message => { confirmations.push(message); return true },
       addEventListener() {},
@@ -28,6 +30,7 @@ function loadPage(request) {
   })
   state.emitted = emitted
   state.confirmations = confirmations
+  state.copied = copied
   state.mount = async () => { for (const callback of mounted) await callback() }
   return state
 }
@@ -185,13 +188,40 @@ test('nginx page history loads a backup into the draft without writing', async (
   await page.mount()
   await page.openHistory()
   assert.equal(page.backups.value.length, 1)
-  await page.previewBackup(page.backups.value[0])
-  assert.match(page.historyPreview.value.content, /listen 80/)
+  assert.match(page.historyPreview.value.content, /listen 80/, 'opening history auto-selects the latest backup')
   page.loadBackupToDraft()
   assert.equal(page.historyOpen.value, false)
   assert.equal(page.draft.value, 'server {\n    listen 80;\n}\n')
   assert.equal(page.dirty.value, true)
   assert.ok(!api.calls.some(call => call.method === 'PUT' || (call.method === 'POST' && call.path !== '/api/nginx/test')))
+})
+
+test('nginx history exposes relative time, diff stats, copy and a clear restore confirmation', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  await page.openHistory()
+  assert.match(page.formatRelativeTime(new Date().toISOString()), /刚刚/)
+  assert.match(page.formatRelativeTime(new Date(Date.now() - 5 * 60_000).toISOString()), /分钟前/)
+  assert.equal(page.historyView.value, 'content')
+  assert.equal(page.historyDiffStats.value.add > 0 || page.historyDiffStats.value.remove > 0, true)
+  assert.equal(page.historyMatchesCurrent.value, false)
+  await page.copyHistoryContent()
+  assert.equal(page.historyCopied.value, true)
+  assert.match(page.copied[0], /listen 80/)
+  await page.previewBackup(page.backups.value[0])
+  assert.equal(page.historyCopied.value, false, 'switching version resets the copied flag')
+
+  await page.restoreBackup(page.backups.value[0])
+  assert.equal(page.confirmations.length, 1)
+  assert.match(page.confirmations[0], /当前内容会先自动存入历史/)
+})
+
+test('nginx history view renders the shared DiffView and readonly editor', () => {
+  const source = readFileSync(new URL('../src/NginxPage.vue', import.meta.url), 'utf8')
+  assert.match(source, /<NginxEditor :model-value="historyPreview\.content" readonly \/>/)
+  assert.match(source, /<DiffView :before="historyPreview\.content" :after="original"/)
+  assert.match(source, /<DiffView :before="original" :after="draft"/)
 })
 
 test('nginx page 412 conflict keeps draft (even empty) and reviews diff against latest server content', async () => {

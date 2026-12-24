@@ -607,18 +607,18 @@ onBeforeUnmount(() => { closeAllStreams(); syncFullscreenLock(false); window.rem
               <span class="logs-pane-state" :class="{ 'logs-state-live': tabIsLive(service.id) }">{{ paneState(service.id) }}</span>
               <span class="logs-pane-count" :title="pane(service.id).filter ? '筛选后的行数' : '已加载行数'">{{ display(service.id).length }} 行</span>
               <div class="logs-pane-head-tools">
+                <Button variant="ghost" size="sm" class="level-filter-btn" :class="{ 'is-active': pane(service.id).wrap }" :aria-pressed="pane(service.id).wrap" title="切换自动换行" @click="pane(service.id).wrap = !pane(service.id).wrap">自动换行</Button>
                 <Button v-if="!pane(service.id).archive" variant="ghost" size="sm" :title="pane(service.id).paused ? '继续接收滚动' : '暂停滚动查看'" @click="pause(service.id)">{{ pane(service.id).paused ? '继续' : '暂停' }}</Button>
                 <Button variant="ghost" size="sm" class="level-filter-btn" :class="{ 'is-active': pane(service.id).levelOnly }" :aria-pressed="pane(service.id).levelOnly" title="只看 WARN、ERROR、FATAL 级别" @click="pane(service.id).levelOnly = !pane(service.id).levelOnly">ERROR/WARN</Button>
                 <Button v-if="!pane(service.id).follow && !pane(service.id).archive" variant="ghost" size="icon-sm" class="logs-head-icon" aria-label="回到最新" title="回到最新" @click="latest(service.id)"><UiIcon name="down" :size="14" /></Button>
                 <input v-model="pane(service.id).filter" class="logs-head-filter" type="search" placeholder="筛选日志" aria-label="搜索已加载日志" />
                 <DropdownMenu>
                   <template #trigger>
-                    <Button variant="ghost" size="icon-sm" class="logs-head-icon" :aria-label="service.name + '更多日志工具'" title="归档、换行与路径设置"><UiIcon name="more" :size="15" /></Button>
+                    <Button variant="ghost" size="icon-sm" class="logs-head-icon" :aria-label="service.name + '更多日志工具'" title="归档与路径设置"><UiIcon name="more" :size="15" /></Button>
                   </template>
                   <template #default="{ afterClose }">
                     <div class="logs-more-panel">
                       <label class="logs-more-field"><span>日志来源</span><select :value="pane(service.id).archive" aria-label="日志来源和归档日期" @change="changeArchive(service.id, $event.target.value)"><option value="">实时日志</option><option v-for="date in pane(service.id).dates" :key="date">{{ date }}</option></select></label>
-                      <label class="logs-more-check"><input v-model="pane(service.id).wrap" type="checkbox" />自动换行</label>
                       <div class="dropdown-divider" role="separator"></div>
                       <DropdownMenuItem @select="afterClose(() => openSettings(service))">日志路径设置</DropdownMenuItem>
                     </div>
