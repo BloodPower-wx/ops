@@ -345,3 +345,70 @@ test('returning to a bare log address resets a stale project and rewrites the ad
   page.updateURL()
   assert.equal(new URL(calls.at(-1)).searchParams.get('group'), 'g1')
 })
+
+test('a new stream initial failure is not treated as a reconnect just because another stream was live before', () => {
+  const streams = []
+  class Source {
+    constructor(url) { this.url = url; this.listeners = {}; this.closed = false; streams.push(this) }
+    addEventListener(name, callback) { this.listeners[name] = callback }
+    emit(name, payload = {}) { this.listeners[name]?.({ data: JSON.stringify(payload) }) }
+    close() { this.closed = true }
+  }
+  const page = componentState('LogsPage.vue', 'connect, pane', {
+    props: { groups: [{ name: 'g', services: [service('a')] }], request: async () => ({}) },
+    EventSource: Source, nextTick: callback => callback(),
+    window: { location: { search: '?layout=single&app=a' } },
+  })
+  page.connect()
+  streams[0].emit('open')
+  streams[0].emit('snapshot', { serviceId: 'a', lines: ['line-1'] })
+  page.connect()
+  streams[1].emit('error')
+  assert.equal(page.pane('a').state, 'reconnecting')
+  assert.equal(page.pane('a').gap, false)
+})
+
+test('closing a visible tab does not backfill the slot with tabs from another project', () => {
+  const groups = [
+    { id: 'g1', name: '项目一', services: [service('a'), service('b')] },
+    { id: 'g2', name: '项目二', services: [service('c')] },
+  ]
+  const { page } = logsPage(groups, { search: '?group=g1&layout=dual&app=a&app=b' })
+  page.selectProject('g2')
+  page.openApp('c')
+  page.selectProject('g1')
+  assert.deepEqual(Array.from(page.ids.value), ['a', 'b'])
+
+  page.closeOpenTab('a')
+  assert.deepEqual(Array.from(page.ids.value), ['b'])
+  page.closeOpenTab('b')
+  assert.deepEqual(Array.from(page.ids.value), [])
+  assert.ok(page.openIds.value.includes('c'))
+})
+
+test('reloading one pane log does not wipe another pane cached history in the same stream', () => {
+  const streams = []
+  class Source {
+    constructor(url) { this.url = url; this.listeners = {}; streams.push(this) }
+    addEventListener(name, callback) { this.listeners[name] = callback }
+    emit(name, payload) { this.listeners[name]?.({ data: JSON.stringify(payload) }) }
+    close() {}
+  }
+  const page = componentState('LogsPage.vue', 'connect, pane, reloadLog', {
+    props: { groups: [{ name: 'g', services: [service('a'), service('b')] }], request: async () => ({}) },
+    EventSource: Source, nextTick: callback => callback(),
+    window: { location: { search: '?layout=dual&app=a&app=b' } },
+  })
+  page.connect()
+  streams[0].emit('snapshot', { serviceId: 'a', lines: ['a1'] })
+  streams[0].emit('snapshot', { serviceId: 'b', lines: ['b1', 'b2'] })
+  streams[0].emit('line', { serviceId: 'b', line: 'b3' })
+  assert.equal(page.pane('a').state, 'live')
+
+  page.reloadLog('a')
+  assert.equal(streams.length, 2)
+  streams[1].emit('snapshot', { serviceId: 'a', lines: ['a-fresh-1', 'a-fresh-2'] })
+  streams[1].emit('snapshot', { serviceId: 'b', lines: ['b2', 'b3', 'b4'] })
+  assert.deepEqual(Array.from(page.pane('a').lines), ['a-fresh-1', 'a-fresh-2'])
+  assert.deepEqual(Array.from(page.pane('b').lines), ['b1', 'b2', 'b3', 'b4'])
+})

@@ -63,7 +63,6 @@ const outputs = {}
 const outputSetters = {}
 const mobilePane = ref('')
 const sources = new Map()
-let connectedBefore = false
 let lastWrittenSearch = initialSearch
 
 const services = computed(() => props.groups.flatMap(group => (group.services ?? []).map(service => ({ ...service, groupId: group.id, groupName: group.name }))))
@@ -227,8 +226,7 @@ function focusTab(id) { openApp(id) }
 function closeOpenTab(id) {
   openIds.value = openIds.value.filter(openId => openId !== id)
   trackIds.value = trackIds.value.filter(trackId => trackId !== id)
-  const remainingInProject = openIds.value.filter(openId => activeGroupId.value === ALL_GROUPS || serviceMap.value.get(openId)?.groupId === activeGroupId.value)
-  closeFromView(currentView.value, id, capacity.value, uniqueIds([...remainingInProject, ...openIds.value]))
+  closeFromView(currentView.value, id, capacity.value)
   for (const [key, view] of Object.entries(views)) {
     if (key === activeGroupId.value) continue
     view.visibleIds = view.visibleIds.filter(visibleId => visibleId !== id)
@@ -309,7 +307,11 @@ function reloadLog(id) {
   item.lineBytes = 0
   item.gap = false
   item.follow = true
-  connect()
+  item.state = 'connecting'
+  for (const [key, entry] of sources) {
+    if (entry.ids.includes(id)) { entry.source.close(); sources.delete(key) }
+  }
+  connectIfNeeded()
 }
 
 function tabIsLive(id) { return pane(id).state === 'live' && !pane(id).problem && !pane(id).archive }
@@ -334,8 +336,9 @@ function openStream(chunk) {
   for (const id of chunk) if (pane(id).state === 'cached') pane(id).state = 'connecting'
   const current = new EventSource(`/api/logs/stream?${params}`, { withCredentials: true })
   sources.set(key, { source: current, ids: [...chunk] })
+  let openedOnce = false
   const isCurrent = () => sources.get(key)?.source === current
-  current.addEventListener('open', () => { if (isCurrent()) connectedBefore = true })
+  current.addEventListener('open', () => { if (isCurrent()) openedOnce = true })
   for (const type of ['snapshot', 'line', 'file-status']) current.addEventListener(type, event => {
     if (!isCurrent()) return
     let payload
@@ -386,7 +389,7 @@ function openStream(chunk) {
     if (!isCurrent()) return
     chunk.forEach(id => {
       pane(id).state = 'reconnecting'
-      if (connectedBefore) pane(id).gap = true
+      if (openedOnce) pane(id).gap = true
     })
   })
 }
@@ -492,7 +495,12 @@ const hasExpandedPane = computed(() => Object.values(panes).some(item => item.ex
 function syncFullscreenLock(value) { if (typeof document !== 'undefined') document.body.style.overflow = value ? 'hidden' : '' }
 watch(hasExpandedPane, syncFullscreenLock)
 function collapseExpanded() { for (const id of Object.keys(panes)) if (panes[id]?.expanded) panes[id].expanded = false }
-function onKeydown(event) { if (event.key === 'Escape') { collapseExpanded(); tabMenu.value = null } }
+function onKeydown(event) {
+  if (event.key !== 'Escape') return
+  if (typeof document !== 'undefined' && document.querySelector('[data-slot="dropdown-menu-content"]')) return
+  collapseExpanded()
+  tabMenu.value = null
+}
 
 watch(searchMode, value => { if (value) searchVisited.value = true })
 watch(() => props.routeSearch ?? '', value => {
