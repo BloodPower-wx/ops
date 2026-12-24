@@ -618,6 +618,7 @@ func TestFrontendFilesBrowseAndEditWithoutBackup(t *testing.T) {
 	os.MkdirAll(filepath.Join(distDir, "assets"), 0o755)
 	os.WriteFile(filepath.Join(distDir, "assets", "app.js"), []byte("console.log('hi')"), 0o644)
 	os.WriteFile(filepath.Join(distDir, "blob.bin"), []byte{0, 1, 2, 0xff}, 0o644)
+	os.WriteFile(filepath.Join(distDir, ".env.production"), []byte("SECRET=1"), 0o644)
 	secretOutside := filepath.Join(filepath.Dir(frontDir), "outside-secret.txt")
 	os.WriteFile(secretOutside, []byte("DO-NOT-LEAK"), 0o644)
 	os.Symlink(secretOutside, filepath.Join(distDir, "escape.txt"))
@@ -647,7 +648,7 @@ func TestFrontendFilesBrowseAndEditWithoutBackup(t *testing.T) {
 	for _, e := range listing.Entries {
 		byName[e.Name] = e.Available
 	}
-	if !byName["index.html"] || !byName["assets"] || byName["escape.txt"] {
+	if !byName["index.html"] || !byName["assets"] || byName["escape.txt"] || byName[".env.production"] {
 		t.Fatalf("unexpected root listing availability: %#v", listing.Entries)
 	}
 

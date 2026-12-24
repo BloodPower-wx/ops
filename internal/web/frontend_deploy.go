@@ -341,14 +341,14 @@ func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, target
 		return result, errJarDiskSpace
 	}
 
-	upload, err := os.CreateTemp(parentPath, ".jarops-frontend-upload-*.zip")
+	upload, err := openJarTemp(parentFD)
 	if err != nil {
 		return result, fmt.Errorf("无法在前端目录创建上传临时文件: %w", err)
 	}
-	uploadPath := upload.Name()
+	uploadName := filepath.Base(upload.Name())
 	defer func() {
 		upload.Close()
-		_ = os.Remove(uploadPath)
+		_ = unix.Unlinkat(parentFD, uploadName, 0)
 	}()
 	size, digest, err := receiveFrontendZip(w, r, upload, limit, available)
 	if err != nil {
@@ -359,23 +359,27 @@ func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, target
 		return result, fmt.Errorf("无法写入上传的 ZIP: %w", err)
 	}
 
-	staging, err := os.MkdirTemp(parentPath, ".jarops-frontend-")
+	stagingName, stagingDir, err := mkdirFrontendTempDir(parentFD, "frontend")
 	if err != nil {
 		return result, fmt.Errorf("无法在前端目录创建临时目录: %w", err)
 	}
-	defer os.RemoveAll(staging)
-	files, expanded, err := extractFrontendZip(r.Context(), upload, size, staging)
+	stagingPath := filepath.Join(parentPath, stagingName)
+	defer func() {
+		stagingDir.Close()
+		_ = os.RemoveAll(stagingPath)
+	}()
+	files, expanded, err := extractFrontendZip(r.Context(), upload, size, stagingPath)
 	if err != nil {
 		return result, err
 	}
-	if err := normalizeFrontendTree(staging); err != nil {
+	if err := normalizeFrontendTree(stagingPath); err != nil {
 		return result, err
 	}
-	if err := os.Chmod(staging, 0o755); err != nil {
+	if err := unix.Fchmod(int(stagingDir.Fd()), 0o755); err != nil {
 		return result, fmt.Errorf("无法设置新前端目录权限: %w", err)
 	}
 
-	backupName, targetExists, err := commitFrontendDirSwap(parentFD, parentPath, base, staging)
+	backupName, targetExists, err := commitFrontendDirSwap(parentFD, parentPath, base, stagingName)
 	if err != nil {
 		return result, err
 	}
@@ -1036,7 +1040,8 @@ func mkdirFrontendTempDir(parentFD int, kind string) (string, *os.File, error) {
 			return "", nil, err
 		}
 		name := fmt.Sprintf(".jarops-%s-%x", kind, random[:])
-		err := unix.Mkdirat(parentFD, name, 0o755)
+		// 先以 0700 创建，复制/解压完成后再由调用方放开到 0755：半成品或崩溃残留不会对 Web 可读。
+		err := unix.Mkdirat(parentFD, name, 0o700)
 		if errors.Is(err, unix.EEXIST) {
 			continue
 		}
@@ -1146,6 +1151,9 @@ func copyFrontendTree(ctx context.Context, src, dst *os.File, budget *frontendCo
 
 // copyFrontendFileData 按固定大块读写并在块间检查取消信号，避免 32 KB 小块系统调用和 ReadFrom 路径不确定性。
 func copyFrontendFileData(ctx context.Context, in, out *os.File, size int64, buf []byte) error {
+	if len(buf) == 0 {
+		return fmt.Errorf("复制缓冲区为空")
+	}
 	remaining := size
 	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
@@ -1295,6 +1303,11 @@ func browseFrontendFiles(w http.ResponseWriter, r *http.Request, target frontend
 		result := make([]entry, 0, len(entries))
 		dirFD := int(file.Fd())
 		for _, item := range entries {
+			// 与 openAppFile 保持同一套路径规则（如拒绝 .env*），避免列表显示可用但打开被拒。
+			if validateAppPath(item.Name()) != nil {
+				result = append(result, entry{Name: item.Name(), Directory: item.IsDir(), Available: false})
+				continue
+			}
 			// 直接基于已打开的当前目录 fd 用 Openat 打开，避免每个子项从根目录重新逐段走路径。
 			fd, openErr := unix.Openat(dirFD, item.Name(), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 			if openErr != nil {
