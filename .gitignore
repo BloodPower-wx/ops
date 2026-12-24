@@ -9,3 +9,6 @@
 
 # WorkBuddy 项目数据
 .workbuddy-ai/
+
+# JetBrains IDE
+.idea/
