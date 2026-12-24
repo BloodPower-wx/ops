@@ -2,13 +2,17 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -17,13 +21,34 @@ import (
 const (
 	jarBackupName     = "previous.jar"
 	jarBackupMetadata = "previous.json"
+	jarBackupDirName  = "versions"
+	// Keep recent replaced JARs so any of them can be restored later, mirroring
+	// the bounded history kept for frontend dist deployments.
+	maxJarBackupVersions = 20
+	// Backup files are hard-linked between previous.jar and versions/<id>/ and
+	// transiently while a new backup directory is staged.
+	maxJarBackupLinks = 16
 )
+
+var jarBackupIDPattern = regexp.MustCompile(`^[0-9]{14}-[0-9a-f]{4}$`)
 
 type jarBackupRecord struct {
 	jarFileInfo
+	ID     string    `json:"id,omitempty"`
+	Name   string    `json:"name,omitempty"`
 	Path   string    `json:"path"`
 	SHA256 string    `json:"sha256"`
 	Saved  time.Time `json:"saved"`
+}
+
+func validJarBackupVersionID(id string) bool {
+	return id != "" && jarBackupIDPattern.MatchString(id)
+}
+
+func newJarBackupID() string {
+	var suffix [2]byte
+	_, _ = rand.Read(suffix[:])
+	return time.Now().UTC().Format("20060102150405") + "-" + hex.EncodeToString(suffix[:])
 }
 
 func jarBackupKey(root, path string) string {
@@ -111,7 +136,7 @@ func openPrivateBackupFile(dirFD int, name string) (*os.File, unix.Stat_t, error
 		unix.Close(fd)
 		return nil, stat, err
 	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Nlink != 1 || stat.Mode&0077 != 0 {
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Nlink < 1 || stat.Nlink > maxJarBackupLinks || stat.Mode&0077 != 0 {
 		unix.Close(fd)
 		return nil, stat, errors.New("上一版备份必须是仅属主可访问的普通文件")
 	}
@@ -119,9 +144,11 @@ func openPrivateBackupFile(dirFD int, name string) (*os.File, unix.Stat_t, error
 }
 
 type stagedJarBackup struct {
+	h         *handler
 	dir       *os.File
 	staging   string
 	key       string
+	id        string
 	displaced bool
 	published bool
 	keepStage bool
@@ -165,7 +192,7 @@ func (h *handler) stageJarBackup(ctx context.Context, root, path string, parentF
 		dir.Close()
 		return nil, errors.New("备份目录权限不安全，请设为 0700")
 	}
-	stage := &stagedJarBackup{dir: dir, key: jarBackupKey(root, path)}
+	stage := &stagedJarBackup{h: h, dir: dir, key: jarBackupKey(root, path), id: newJarBackupID()}
 	ready := false
 	defer func() {
 		if !ready {
@@ -188,6 +215,9 @@ func (h *handler) stageJarBackup(ctx context.Context, root, path string, parentF
 	}
 	if err := stage.write(ctx, source, path, original); err != nil {
 		return nil, err
+	}
+	if err := stage.archiveVersions(ctx, root, path); err != nil {
+		return nil, fmt.Errorf("无法整理历史 JAR 版本: %w", err)
 	}
 	if err := dir.Sync(); err != nil {
 		return nil, err
@@ -224,7 +254,7 @@ func (b *stagedJarBackup) write(ctx context.Context, source *os.File, path strin
 		return err
 	}
 	defer metadata.Close()
-	record := jarBackupRecord{jarFileInfo: info, Path: path, SHA256: fmt.Sprintf("%x", hash.Sum(nil)), Saved: time.Now().UTC()}
+	record := jarBackupRecord{jarFileInfo: info, ID: b.id, Path: path, SHA256: fmt.Sprintf("%x", hash.Sum(nil)), Saved: time.Now().UTC()}
 	if err := json.NewEncoder(metadata).Encode(record); err != nil {
 		return err
 	}
@@ -290,4 +320,263 @@ func (b *stagedJarBackup) close() {
 		_ = os.RemoveAll(b.staging)
 	}
 	b.dir.Close()
+}
+
+// archiveVersions builds staging/versions/<id>/ entries for the new backup plus
+// all previously retained versions. Hard links avoid copying large JARs while the
+// existing atomic directory swap still commits everything together.
+func (b *stagedJarBackup) archiveVersions(ctx context.Context, root, path string) error {
+	stageDir, err := os.Open(b.staging)
+	if err != nil {
+		return err
+	}
+	defer stageDir.Close()
+	stageFD := int(stageDir.Fd())
+
+	if err := unix.Mkdirat(stageFD, jarBackupDirName, 0700); err != nil {
+		return err
+	}
+	versionsDir, err := openJarBackupDirAt(stageFD, jarBackupDirName)
+	if err != nil {
+		return err
+	}
+	defer versionsDir.Close()
+	versionsFD := int(versionsDir.Fd())
+
+	newMetaFile, _, err := openPrivateBackupFile(stageFD, jarBackupMetadata)
+	if err != nil {
+		return err
+	}
+	newMetaBody, err := io.ReadAll(io.LimitReader(newMetaFile, (16<<10)+1))
+	_ = newMetaFile.Close()
+	if err != nil {
+		return err
+	}
+	var newMeta jarBackupRecord
+	if json.Unmarshal(newMetaBody, &newMeta) != nil || newMeta.Saved.IsZero() {
+		return errors.New("暂存备份元数据无效")
+	}
+
+	times := map[string]time.Time{}
+	linkStagedPair := func(id string, saved time.Time) error {
+		if err := unix.Mkdirat(versionsFD, id, 0700); err != nil {
+			return err
+		}
+		sub, err := openJarBackupDirAt(versionsFD, id)
+		if err != nil {
+			return err
+		}
+		defer sub.Close()
+		if err := linkJarBackupFile(stageFD, jarBackupName, int(sub.Fd()), jarBackupName); err != nil {
+			return err
+		}
+		if err := linkJarBackupFile(stageFD, jarBackupMetadata, int(sub.Fd()), jarBackupMetadata); err != nil {
+			return err
+		}
+		if err := sub.Sync(); err != nil {
+			return err
+		}
+		times[id] = saved
+		return nil
+	}
+	if err := linkStagedPair(b.id, newMeta.Saved); err != nil {
+		return err
+	}
+
+	// Carry forward the previously published latest backup.
+	oldFile, oldRecord, _, err := b.h.openPreviousJar(root, path)
+	if err == nil {
+		_ = oldFile.Close()
+		oldID := oldRecord.ID
+		if !validJarBackupVersionID(oldID) || oldID == b.id {
+			oldID = newJarBackupID()
+		}
+		if _, exists := times[oldID]; !exists {
+			oldKeyDir, openErr := openJarBackupDirAt(int(b.dir.Fd()), b.key)
+			if openErr != nil {
+				return openErr
+			}
+			err := writeJarVersionFromDir(oldKeyDir, oldRecord, versionsFD, oldID, false)
+			_ = oldKeyDir.Close()
+			if err != nil {
+				return err
+			}
+			times[oldID] = oldRecord.Saved
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("读取现有上一版备份失败: %w", err)
+	}
+
+	// Carry forward all earlier retained versions via hard links.
+	oldVersions, err := openJarBackupDirAt(int(b.dir.Fd()), b.key)
+	if err == nil {
+		versionsParent, openErr := openJarBackupDirAt(int(oldVersions.Fd()), jarBackupDirName)
+		_ = oldVersions.Close()
+		if openErr == nil {
+			defer versionsParent.Close()
+			entries, readErr := versionsParent.ReadDir(-1)
+			if readErr != nil {
+				return readErr
+			}
+			for _, entry := range entries {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				id := entry.Name()
+				if !validJarBackupVersionID(id) || id == b.id {
+					continue
+				}
+				if _, exists := times[id]; exists {
+					continue
+				}
+				src, openErr := openJarBackupDirAt(int(versionsParent.Fd()), id)
+				if openErr != nil {
+					continue
+				}
+				saved, metaErr := readJarBackupSaved(int(src.Fd()))
+				if metaErr != nil {
+					_ = src.Close()
+					return metaErr
+				}
+				metaFile, _, _ := openPrivateBackupFile(int(src.Fd()), jarBackupMetadata)
+				var meta jarBackupRecord
+				if metaFile != nil {
+					body, _ := io.ReadAll(io.LimitReader(metaFile, (16<<10)+1))
+					_ = metaFile.Close()
+					_ = json.Unmarshal(body, &meta)
+				}
+				err := writeJarVersionFromDir(src, meta, versionsFD, id, true)
+				_ = src.Close()
+				if err != nil {
+					return err
+				}
+				times[id] = saved
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	// Bound history inside staging only; published versions are untouched until swap.
+	type versionEntry struct {
+		id    string
+		saved time.Time
+	}
+	ordered := make([]versionEntry, 0, len(times))
+	for id, saved := range times {
+		ordered = append(ordered, versionEntry{id: id, saved: saved})
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].saved.Equal(ordered[j].saved) {
+			return ordered[i].id < ordered[j].id
+		}
+		return ordered[i].saved.Before(ordered[j].saved)
+	})
+	for len(ordered) > maxJarBackupVersions {
+		drop := 0
+		if ordered[0].id == b.id && len(ordered) > 1 {
+			drop = 1
+		}
+		victim := ordered[drop].id
+		sub, err := openJarBackupDirAt(versionsFD, victim)
+		if err != nil {
+			return err
+		}
+		subFD := int(sub.Fd())
+		_ = unix.Unlinkat(subFD, jarBackupName, 0)
+		_ = unix.Unlinkat(subFD, jarBackupMetadata, 0)
+		_ = sub.Close()
+		if err := unix.Unlinkat(versionsFD, victim, unix.AT_REMOVEDIR); err != nil {
+			return err
+		}
+		ordered = append(ordered[:drop], ordered[drop+1:]...)
+	}
+	return versionsDir.Sync()
+}
+
+// writeJarVersionFromDir hard-links previous.jar from srcDir into a fresh
+// versions/<id>/ under dstParent. With linkMetadata it also hard-links the
+// metadata; otherwise it writes fresh metadata carrying record.ID.
+func writeJarVersionFromDir(srcDir *os.File, record jarBackupRecord, dstParent int, id string, linkMetadata bool) error {
+	if err := unix.Mkdirat(dstParent, id, 0700); err != nil {
+		return err
+	}
+	sub, err := openJarBackupDirAt(dstParent, id)
+	if err != nil {
+		return err
+	}
+	defer sub.Close()
+	subFD := int(sub.Fd())
+	if err := linkJarBackupFile(int(srcDir.Fd()), jarBackupName, subFD, jarBackupName); err != nil {
+		return err
+	}
+	if linkMetadata {
+		if err := linkJarBackupFile(int(srcDir.Fd()), jarBackupMetadata, subFD, jarBackupMetadata); err != nil {
+			return err
+		}
+	} else {
+		record.ID = id
+		if err := writeJarBackupMetadataFile(subFD, record); err != nil {
+			return err
+		}
+	}
+	return sub.Sync()
+}
+
+func openJarBackupDirAt(parentFD int, name string) (*os.File, error) {
+	fd, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Mode&0777 != 0700 {
+		unix.Close(fd)
+		return nil, errors.New("历史备份目录权限不安全")
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func linkJarBackupFile(srcFD int, srcName string, dstFD int, dstName string) error {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(srcFD, srcName, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0077 != 0 || stat.Nlink < 1 || stat.Nlink > maxJarBackupLinks {
+		return errors.New("历史备份文件状态不安全")
+	}
+	return unix.Linkat(srcFD, srcName, dstFD, dstName, 0)
+}
+
+func writeJarBackupMetadataFile(dirFD int, record jarBackupRecord) error {
+	fd, err := unix.Openat(dirFD, jarBackupMetadata, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(fd), jarBackupMetadata)
+	defer file.Close()
+	if err := json.NewEncoder(file).Encode(record); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+func readJarBackupSaved(dirFD int) (time.Time, error) {
+	file, _, err := openPrivateBackupFile(dirFD, jarBackupMetadata)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, (16<<10)+1))
+	if err != nil {
+		return time.Time{}, err
+	}
+	var record jarBackupRecord
+	if json.Unmarshal(body, &record) != nil || record.Saved.IsZero() {
+		return time.Time{}, errors.New("备份元数据无效")
+	}
+	return record.Saved, nil
 }

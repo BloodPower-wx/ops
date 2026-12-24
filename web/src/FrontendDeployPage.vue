@@ -785,12 +785,12 @@ onBeforeUnmount(() => {
                     <div class="frontend-row-actions">
                       <button class="button button-primary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="openUploadModal(target)">上传更新</button>
                       <button class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="openBackupsModal(target)">历史版本</button>
-                      <button class="button button-plain button-small" type="button" :disabled="deleteBusy" :title="'查看或修改 ' + target.dir + ' 下的文件'" @click="openFiles(target)">文件</button>
-                      <button class="button button-plain button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" title="编辑名称和发布目录" @click="openEditForm(target)">编辑</button>
-                      <button v-if="target.kind === 'custom'" class="button button-plain button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="deleteCustomTarget(target)">
+                      <button class="button button-secondary button-small" type="button" :disabled="deleteBusy" :title="'查看或修改 ' + target.dir + ' 下的文件'" @click="openFiles(target)">文件</button>
+                      <button class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" title="编辑名称和发布目录" @click="openEditForm(target)">编辑</button>
+                      <button v-if="target.kind === 'custom'" class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="deleteCustomTarget(target)">
                         {{ deleteTargetId === target.targetId ? '删除中…' : '删除' }}
                       </button>
-                      <button v-else class="button button-plain button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" title="移出前端列表（不删除应用和文件，可在新增项目中恢复）" @click="removeServiceFromList(target)">
+                      <button v-else class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" title="移出前端列表（不删除应用和文件，可在新增项目中恢复）" @click="removeServiceFromList(target)">
                         {{ deleteTargetId === target.targetId ? '移出中…' : '移出' }}
                       </button>
                     </div>

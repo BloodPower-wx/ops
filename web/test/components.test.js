@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { computed, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref } from 'vue'
 import * as domain from '../src/domain.js'
 import * as logWorkspace from '../src/logWorkspace.js'
 
@@ -12,7 +12,7 @@ function componentState(file, bindings, overrides = {}) {
   return runInNewContext(`${setup}\n;({ ${bindings} })`, {
     ...domain,
     ...logWorkspace,
-    computed, reactive, ref,
+    computed, defineAsyncComponent, reactive, ref,
     nextTick: callback => callback(),
     Error,
     AbortController,

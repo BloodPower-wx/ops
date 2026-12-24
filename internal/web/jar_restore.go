@@ -26,12 +26,14 @@ func (h *handler) restoreJar(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Path   string `json:"path"`
 		SHA256 string `json:"sha256"`
+		ID     string `json:"id"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil || !validJarPath(body.Path) || !validJarDigest(body.SHA256) {
+	if err := decodeJSON(w, r, &body); err != nil || !validJarPath(body.Path) || !validJarDigest(body.SHA256) ||
+		(body.ID != "" && body.ID != "legacy" && !validJarBackupVersionID(body.ID)) {
 		writeError(w, 400, "请重新读取上一版 JAR，并提交目标路径和完整 SHA-256")
 		return
 	}
-	restore := &jarRestore{handler: h, path: body.Path, digest: strings.ToLower(body.SHA256)}
+	restore := &jarRestore{handler: h, path: body.Path, digest: strings.ToLower(body.SHA256), backupID: body.ID}
 	job, err := h.manager.StartJarRestore(r.PathValue("id"), ops.JarRestore{
 		Path:        body.Path,
 		Verify:      restore.prepare,
@@ -43,12 +45,13 @@ func (h *handler) restoreJar(w http.ResponseWriter, r *http.Request) {
 }
 
 type jarRestore struct {
-	handler *handler
-	path    string
-	digest  string
-	parent  *os.File
-	temp    *os.File
-	undo    *stagedJarBackup
+	handler  *handler
+	path     string
+	digest   string
+	backupID string
+	parent   *os.File
+	temp     *os.File
+	undo     *stagedJarBackup
 
 	parentStat unix.Stat_t
 	targetStat unix.Stat_t
@@ -76,9 +79,12 @@ func (r *jarRestore) prepare(ctx context.Context, service ops.Service) (string, 
 	}
 	r.targetStat = before
 
-	backup, record, backupStat, err := r.handler.openPreviousJar(service.AppDir, r.path)
+	backup, record, backupStat, err := r.openBackup(service.AppDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if r.backupID != "" && r.backupID != "legacy" {
+				return "", errors.New("该历史 JAR 备份不存在或已被清理")
+			}
 			return "", errors.New("当前启动 JAR 没有可恢复的上一版")
 		}
 		return "", fmt.Errorf("无法读取上一版 JAR: %w", err)
@@ -143,7 +149,7 @@ func (r *jarRestore) checkTarget(ctx context.Context, service ops.Service) error
 	if err != nil || !exists || !sameJarSnapshot(temp, r.stagedStat) {
 		return errors.New("待恢复的临时 JAR 已变化，请重试")
 	}
-	backup, record, stat, err := r.handler.openPreviousJar(service.AppDir, r.path)
+	backup, record, stat, err := r.openBackup(service.AppDir)
 	if err != nil {
 		return fmt.Errorf("无法重新核对上一版备份: %w", err)
 	}
@@ -179,6 +185,13 @@ func (r *jarRestore) replace(ctx context.Context, service ops.Service) (string, 
 		return "", fmt.Errorf("JAR 已恢复，但无法复核文件信息: %w", err)
 	}
 	return "已原子恢复上一版，替换前的 JAR 已保存为备份", nil
+}
+
+func (r *jarRestore) openBackup(root string) (*os.File, jarBackupRecord, unix.Stat_t, error) {
+	if r.backupID == "" || r.backupID == "legacy" {
+		return r.handler.openPreviousJar(root, r.path)
+	}
+	return r.handler.openJarBackupVersion(root, r.path, r.backupID)
 }
 
 func (r *jarRestore) close() {

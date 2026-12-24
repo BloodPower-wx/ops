@@ -15,3 +15,13 @@ server:
   # login rate limit would count every visitor under the proxy's address.
   # trusted_proxies:
   #   - 127.0.0.1
+
+# Optional nginx configuration management. When enabled, the panel can browse
+# and edit .conf files under the main config's directory, run "nginx -t", and
+# reload/restart nginx after a passing test. Leave bin/conf/service empty to
+# auto-detect (PATH, nginx -V --conf-path, systemd unit "nginx").
+# nginx:
+#   enabled: false
+#   bin: /usr/local/nginx/sbin/nginx
+#   conf: /etc/nginx/nginx.conf
+#   service: nginx

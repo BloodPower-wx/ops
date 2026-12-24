@@ -10,8 +10,14 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4",
+    "@lezer/highlight": "^1.2.5",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "codemirror": "^6.0.2",
     "reka-ui": "2.11.0",
     "tailwind-merge": "^3.7.3",
     "vue": "3.5.31"

@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { diffLines } from '../src/domain.js'
+import { NGINX_SNIPPETS, breadcrumbAt, buildServerBlock, formatNginx, insertServerBlock, parseOutline } from '../src/nginxConf.js'
+
+function loadPage(request) {
+  const source = readFileSync(new URL('../src/NginxPage.vue', import.meta.url), 'utf8')
+  const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+  const mounted = []
+  const emitted = []
+  const confirmations = []
+  const state = runInNewContext(`${setup}\n;({ status, files, currentPath, current, original, draft, error, notice, errorLine, busy, reloadable, reloadHint, lastTest, outline, crumbs, wizard, wizardTarget, wizardError, wizardBlock, dirty, dirtyPaths, hasUnsaved, reviewOpen, conflictActive, diffStats, historyOpen, backups, historyPreview, openFile, save, saveAllDirty, discardDraftToOriginal, testConfig, reloadNginx, formatDraft, jumpToError, openWizard, applyWizard, openHistory, previewBackup, loadBackupToDraft })`, {
+    ref, computed, reactive, watch, nextTick, diffLines,
+    NGINX_SNIPPETS, breadcrumbAt, buildServerBlock, formatNginx, insertServerBlock, parseOutline,
+    defineProps: () => ({ request }),
+    defineEmits: () => (name, value) => emitted.push([name, value]),
+    onMounted: callback => mounted.push(callback),
+    onBeforeUnmount() {},
+    window: {
+      confirm: message => { confirmations.push(message); return true },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    console,
+  })
+  state.emitted = emitted
+  state.confirmations = confirmations
+  state.mount = async () => { for (const callback of mounted) await callback() }
+  return state
+}
+
+function createFakeServer(initialContents, { testResult = { passed: true, at: '2026-12-24T06:00:00Z', output: 'test is successful', errors: [], stale: false } } = {}) {
+  const contents = { ...initialContents }
+  const versions = {}
+  let seq = 0
+  const bump = path => { versions[path] = `v-${++seq}` }
+  for (const path of Object.keys(contents)) bump(path)
+  const snapshot = () => JSON.stringify(versions)
+  const calls = []
+  let currentTest = null
+  let testedVersions = ''
+  const request = async (path, options = {}) => {
+    const method = options.method ?? 'GET'
+    const parsedBody = options.body ? JSON.parse(options.body) : undefined
+    calls.push({ method, path, headers: options.headers, body: parsedBody })
+    if (path === '/api/nginx/status') {
+      return {
+        enabled: true, ready: true, version: '1.25.3', bin: '/usr/sbin/nginx', binSource: 'path',
+        conf: '/etc/nginx/nginx.conf', confSource: 'auto', confDir: '/etc/nginx', writable: true,
+        service: 'nginx', restartMode: 'systemd', running: true, reloadable: false,
+        lastTest: currentTest ? { ...currentTest, stale: testedVersions !== snapshot() } : null,
+      }
+    }
+    if (path === '/api/nginx/files') {
+      return { files: [{ path: 'nginx.conf', main: true }, { path: 'conf.d/app.conf', main: false }] }
+    }
+    if (path.startsWith('/api/nginx/file?path=')) {
+      const rel = decodeURIComponent(path.slice('/api/nginx/file?path='.length))
+      if (method === 'PUT') {
+        if (options.headers['If-Match'] !== versions[rel]) throw Object.assign(new Error('配置文件已变化'), { status: 412 })
+        contents[rel] = parsedBody.content
+        bump(rel)
+      }
+      return { path: rel, content: contents[rel], version: versions[rel], preview: true, main: rel === 'nginx.conf', size: contents[rel].length }
+    }
+    if (path.startsWith('/api/nginx/file/history/content')) {
+      return { content: 'server {\n    listen 80;\n}\n' }
+    }
+    if (path.startsWith('/api/nginx/file/history')) {
+      return { backups: [{ id: '20261224-060000.000000000', time: '2026-12-24T06:00:00Z', size: 22 }] }
+    }
+    if (path === '/api/nginx/test') {
+      currentTest = JSON.parse(JSON.stringify(testResult))
+      testedVersions = snapshot()
+      return { ...currentTest, stale: false }
+    }
+    if (path === '/api/nginx/reload') return { message: '配置已重载', output: '' }
+    if (path === '/api/nginx/restart') return { message: 'nginx 服务已重启', output: '' }
+    throw new Error(`unexpected ${method} ${path}`)
+  }
+  return {
+    request, calls, contents, versions,
+    setTest: value => { currentTest = value },
+    externalEdit: (path, content) => { contents[path] = content; bump(path) },
+  }
+}
+
+const mainConf = 'worker_processes auto;\nevents {}\nhttp {\n    include conf.d/*.conf;\n}\n'
+const siteConf = 'server {\n    listen 80;\n}\n'
+
+test('nginx page mounts, formats, saves, tests and reloads with the safety gate', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+
+  assert.equal(page.status.value.enabled, true)
+  assert.equal(page.currentPath.value, 'nginx.conf')
+  assert.equal(page.files.value.length, 2)
+  assert.deepEqual(page.outline.value.map(item => item.label), ['events', 'http'])
+  assert.equal(page.reloadable.value, false)
+  assert.match(page.reloadHint.value, /请先测试配置/)
+
+  page.draft.value = 'http {\ninclude conf.d/*.conf;\nserver { listen 81; }\n}\n'
+  assert.equal(page.dirty.value, true)
+  assert.ok(page.emitted.some(([name, value]) => name === 'dirty-change' && value === true), 'dirty-change must reach App.vue')
+  page.formatDraft()
+  assert.match(page.draft.value, /^http \{\n  include conf\.d\/\*\.conf;\n  server \{\n    listen 81;\n  \}\n\}\n$/)
+  assert.match(page.reloadHint.value, /未保存/)
+
+  await page.save()
+  const put = api.calls.find(call => call.method === 'PUT')
+  assert.ok(put && put.headers['If-Match'])
+  assert.equal(api.contents['nginx.conf'], page.draft.value, 'fake server must actually persist PUT content')
+  assert.equal(page.dirty.value, false)
+  assert.match(page.notice.value, /已保存/)
+
+  // 保存后服务端状态里的测试结果为空或已过期，必须重新测试。
+  assert.equal(page.reloadable.value, false)
+  assert.match(page.reloadHint.value, /请先测试配置/)
+
+  page.draft.value = 'server {\n    listen 81;\n}\n'
+  await page.save()
+  await page.testConfig()
+  assert.equal(page.lastTest.value.passed, true)
+  assert.equal(page.reloadable.value, true)
+
+  await page.reloadNginx()
+  assert.ok(api.calls.some(call => call.method === 'POST' && call.path === '/api/nginx/reload'))
+  assert.match(page.notice.value, /已重载/)
+})
+
+test('nginx page jumps to the failing file and line after a failed test', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf }, {
+    testResult: {
+      passed: false,
+      at: '2026-12-24T06:00:00Z',
+      output: 'nginx: [emerg] unknown directive "proxy_pas" in /etc/nginx/conf.d/app.conf:2',
+      errors: [{ level: 'emerg', message: 'unknown directive "proxy_pas"', file: '/etc/nginx/conf.d/app.conf', path: 'conf.d/app.conf', line: 2, managed: true }],
+      stale: false,
+    },
+  })
+  const page = loadPage(api.request)
+  await page.mount()
+  page.draft.value = mainConf + '# unsaved note in main\n'
+  await page.testConfig()
+  assert.equal(page.lastTest.value.passed, false)
+  assert.match(page.error.value, /测试失败/)
+  assert.equal(page.currentPath.value, 'conf.d/app.conf')
+  assert.equal(page.errorLine.value, 2)
+  assert.equal(page.reloadable.value, false)
+  assert.match(page.reloadHint.value, /未保存|测试未通过/)
+
+  // 跳回主配置时草稿仍在，且跳转过程没有弹出“放弃修改”确认框。
+  await page.openFile('nginx.conf')
+  assert.equal(page.draft.value, mainConf + '# unsaved note in main\n')
+  assert.equal(page.confirmations.length, 0)
+})
+
+test('nginx page wizard inserts a generated server block into the http block of the main config', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  page.openWizard()
+  assert.equal(page.wizardTarget.value, 'nginx.conf')
+  page.wizard.serverName = 'new.example.com'
+  page.wizard.mode = 'proxy'
+  page.wizard.proxyTarget = '127.0.0.1:9000'
+  page.wizard.websocket = true
+  assert.match(page.wizardBlock.value.text, /proxy_pass http:\/\/127\.0\.0\.1:9000;/)
+  await page.applyWizard()
+  assert.equal(page.dirty.value, true)
+  assert.match(page.notice.value, /http 块/)
+  assert.match(page.draft.value, /include conf\.d\/\*\.conf;\n\n {4}server \{\n {8}listen 80;\n {8}server_name new\.example\.com;\n/)
+  assert.match(page.draft.value, /proxy_set_header Upgrade \$http_upgrade;/)
+  assert.equal(page.reloadable.value, false)
+})
+
+test('nginx page history loads a backup into the draft without writing', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  await page.openHistory()
+  assert.equal(page.backups.value.length, 1)
+  await page.previewBackup(page.backups.value[0])
+  assert.match(page.historyPreview.value.content, /listen 80/)
+  page.loadBackupToDraft()
+  assert.equal(page.historyOpen.value, false)
+  assert.equal(page.draft.value, 'server {\n    listen 80;\n}\n')
+  assert.equal(page.dirty.value, true)
+  assert.ok(!api.calls.some(call => call.method === 'PUT' || (call.method === 'POST' && call.path !== '/api/nginx/test')))
+})
+
+test('nginx page 412 conflict keeps draft (even empty) and reviews diff against latest server content', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+
+  // 用户在本地把文件清空（草稿为 ''），同时外部进程修改了服务器文件。
+  page.draft.value = ''
+  const external = mainConf + '# changed by another admin\n'
+  api.externalEdit('nginx.conf', external)
+  await page.save()
+
+  assert.equal(page.draft.value, '', '412 must not overwrite an intentionally empty draft with server content')
+  assert.equal(page.original.value, external)
+  assert.equal(page.conflictActive.value, true)
+  assert.equal(page.reviewOpen.value, true)
+  assert.equal(page.current.value.version, api.versions['nginx.conf'], 'version must advance to server latest for explicit overwrite')
+
+  // 放弃草稿采用服务器版本。
+  page.discardDraftToOriginal()
+  assert.equal(page.draft.value, external)
+  assert.equal(page.dirty.value, false)
+  assert.equal(page.conflictActive.value, false)
+
+  // 再次冲突后选择覆盖保存，应使用最新 version 写入草稿。
+  page.draft.value = '# my intentional overwrite\n'
+  api.externalEdit('nginx.conf', external + '# second external edit\n')
+  await page.save()
+  assert.equal(page.conflictActive.value, true)
+  await page.save()
+  assert.equal(api.contents['nginx.conf'], '# my intentional overwrite\n')
+  assert.equal(page.conflictActive.value, false)
+  assert.equal(page.reviewOpen.value, false)
+})
+
+test('nginx page saves multiple dirty drafts together', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  await page.openFile('conf.d/app.conf')
+  page.draft.value = 'server {\n    listen 8081;\n}\n'
+  await page.openFile('nginx.conf')
+  page.draft.value = mainConf.replace('http {', 'http {\n    # multi-draft\n')
+  assert.deepEqual([...page.dirtyPaths.value], ['conf.d/app.conf', 'nginx.conf'])
+  await page.saveAllDirty()
+  assert.equal(page.hasUnsaved.value, false)
+  assert.match(api.contents['conf.d/app.conf'], /listen 8081/)
+  assert.match(api.contents['nginx.conf'], /# multi-draft/)
+})
+
+test('nginx page is lazy-loaded from App.vue to keep CodeMirror out of the initial bundle', () => {
+  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+  assert.match(app, /const NginxPage = defineAsyncComponent\(\(\) => import\('\.\/NginxPage\.vue'\)\)/)
+  assert.doesNotMatch(app, /^import NginxPage from/m)
+  assert.match(app, /<NginxPage v-else-if="currentPage === 'nginx'" :request="request" @dirty-change="fileDirty = \$event" \/>/)
+})

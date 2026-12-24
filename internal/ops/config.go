@@ -23,6 +23,7 @@ import (
 
 type Config struct {
 	Server   ServerConfig `yaml:"server"`
+	Nginx    NginxConfig  `yaml:"nginx"`
 	Groups   []Group      `yaml:"-"`
 	Services []Service    `yaml:"-"`
 }
@@ -97,6 +98,7 @@ func LoadConfig(r io.Reader) (Config, error) {
 			ServerConfig `yaml:",inline"`
 			Password     string `yaml:"password"`
 		} `yaml:"server"`
+		Nginx NginxConfig `yaml:"nginx"`
 	}
 	settings.Server.MaxUploadBytes = DefaultMaxUploadBytes
 	decoder := yaml.NewDecoder(r)
@@ -123,7 +125,8 @@ func LoadConfig(r io.Reader) (Config, error) {
 			return Config{}, fmt.Errorf("server.password requires a regular config file with owner-only permissions (chmod 0600)")
 		}
 	}
-	cfg := Config{Server: settings.Server.ServerConfig}
+	cfg := Config{Server: settings.Server.ServerConfig, Nginx: settings.Nginx}
+	cfg.Nginx.normalize()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -176,6 +179,9 @@ func (cfg *Config) Validate() error {
 		return err
 	}
 	cfg.Server.trustedPrefixes = prefixes
+	if err := validateNginxConfig(cfg.Nginx); err != nil {
+		return err
+	}
 	return nil
 }
 

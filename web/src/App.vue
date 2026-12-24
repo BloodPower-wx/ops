@@ -1,9 +1,11 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import ActivityPage from './ActivityPage.vue'
 import LogsPage from './LogsPage.vue'
 import TCPMonitorsPage from './TCPMonitorsPage.vue'
 import FilesPage from './FilesPage.vue'
+import JarUploadDialog from './JarUploadDialog.vue'
+import JarBackupsDialog from './JarBackupsDialog.vue'
 import FrontendDeployPage from './FrontendDeployPage.vue'
 import InventoryTransfer from './InventoryTransfer.vue'
 import RuntimeDock from './RuntimeDock.vue'
@@ -33,6 +35,9 @@ import TableHeader from './components/ui/TableHeader.vue'
 import TableRow from './components/ui/TableRow.vue'
 import { buttonVariants } from './components/ui/buttonVariants'
 import { accessUrlLabel, actionLabel, activityJobPath, canDeleteService, canRunAction, cleanAccessUrl, formatBytes, formatJobTime, formatStatus, hasAuthenticatedSession, isTerminalJobState, serviceRegistrationPayload, serviceUpdatePayload } from './domain.js'
+
+// CodeMirror 体积较大，仅在进入 Nginx 配置页时按需加载，避免拖慢默认页面首屏。
+const NginxPage = defineAsyncComponent(() => import('./NginxPage.vue'))
 
 const authenticated = ref(false)
 const checkingSession = ref(true)
@@ -68,6 +73,8 @@ let jobChannel
 const monitoredJobs = new Set()
 const activeLaunchService = ref(null)
 const updateOpen = ref(false)
+const jarUploadServiceId = ref('')
+const jarHistoryServiceId = ref('')
 const logoutBusy = ref(false)
 const groupFilter = ref('')
 const statusFilter = ref('all')
@@ -91,12 +98,13 @@ const currentPage = computed(() => {
   if (routePath.value === '/tcp-monitors') return 'tcp-monitors'
   if (routePath.value === '/activity') return 'activity'
   if (routePath.value === '/frontend') return 'frontend'
+  if (routePath.value === '/nginx') return 'nginx'
   if (/^\/apps\/[^/]+\/files$/.test(routePath.value)) return 'files'
   if (/^\/apps\/[^/]+\/settings$/.test(routePath.value)) return 'settings'
   return 'apps'
 })
 const pageTitle = computed(() => ({
-  apps: '应用管理', logs: '日志中心', 'tcp-monitors': '中间件监测', activity: '操作记录', files: '项目文件', settings: '启动配置', frontend: '前端发布',
+  apps: '应用管理', logs: '日志中心', 'tcp-monitors': '中间件监测', activity: '操作记录', files: '项目文件', settings: '启动配置', frontend: '前端发布', nginx: 'Nginx 配置',
 })[currentPage.value])
 const appsHeaderTitle = computed(() => currentPage.value === 'apps' && selectedGroup.value ? selectedGroup.value.name : '全部应用')
 const runningCount = computed(() => services.value.filter(service => serviceState(service) === 'running').length)
@@ -144,6 +152,9 @@ const overviewStats = computed(() => {
   ]
 })
 const fileService = computed(() => { const match = /^\/apps\/([^/]+)\/(?:files|settings)$/.exec(routePath.value); return match ? services.value.find(service => service.id === decodeURIComponent(match[1])) : null })
+const jarUploadService = computed(() => jarUploadServiceId.value ? services.value.find(service => service.id === jarUploadServiceId.value) ?? null : null)
+const jarHistoryService = computed(() => jarHistoryServiceId.value ? services.value.find(service => service.id === jarHistoryServiceId.value) ?? null : null)
+const dockAvailable = computed(() => currentPage.value === 'apps' || currentPage.value === 'files')
 
 let refreshTimer
 let isUnmounted = false
@@ -162,6 +173,7 @@ const workspaceLinks = [
   { page: 'tcp-monitors', path: '/tcp-monitors', label: '中间件监测', icon: 'server' },
   { page: 'activity', path: '/activity', label: '操作记录', icon: 'activity' },
   { page: 'frontend', path: '/frontend', label: '前端发布', icon: 'upload' },
+  { page: 'nginx', path: '/nginx', label: 'Nginx 配置', icon: 'globe' },
 ]
 const serviceActions = [
   { id: 'start', label: '启动', icon: 'play' },
@@ -303,6 +315,8 @@ function clearSession() {
   accessUrlEditingId.value = null
   activeLaunchService.value = null
   updateOpen.value = false
+  jarUploadServiceId.value = ''
+  jarHistoryServiceId.value = ''
   window.clearInterval(refreshTimer)
   window.clearTimeout?.(noticeTimer)
   pageNotice.value = ''
@@ -618,11 +632,9 @@ async function confirmAction() {
       action.error = job.error
       keepOpen = true
     } else if (!fileDirty.value && !settingsDirty.value) {
-      if (action.action === 'start' || action.action === 'restart') {
+      if (action.action === 'start' || action.action === 'restart' || action.action === 'restore-jar') {
         const targets = action.scope === 'group' ? (action.group.services ?? []) : [action.service]
         openRuntimeDock(targets.map(service => service.id), job.id)
-      } else if (action.action === 'restore-jar') {
-        navigate(activityJobPath(job.id))
       }
     }
   } finally {
@@ -635,7 +647,51 @@ async function restartUploadedJar(service, jar) {
   if (isBusy(service.id)) throw new Error('应用正在执行任务，请稍后重启。')
   const job = await runAction({ action: 'restart', scope: 'service', service, jar })
   if (!job.id) throw new Error(job.error)
-  if (!fileDirty.value) navigate(activityJobPath(job.id))
+  openRuntimeDock([service.id], job.id)
+}
+
+function jarUploadBlockedReason(service) {
+  if (service.managementMode !== 'builtin') return '该应用由项目脚本管理，先切换为内置管理才能上传。'
+  if (isBusy(service.id)) return '应用正在执行任务，请稍后上传。'
+  return ''
+}
+
+function jarHistoryBlockedReason(service) {
+  if (service.managementMode !== 'builtin') return '该应用由项目脚本管理，先切换为内置管理才能还原 JAR。'
+  return ''
+}
+
+function openJarUpload(service) {
+  if (jarUploadBlockedReason(service)) return
+  jarHistoryServiceId.value = ''
+  jarUploadServiceId.value = service.id
+}
+
+function closeJarUpload() {
+  jarUploadServiceId.value = ''
+  fileUploading.value = false
+}
+
+async function rowJarUploaded(result) {
+  if (result?.jobId) onJobHistoryChanged()
+  await refreshGroups({ quiet: true })
+}
+
+function openJarHistory(service) {
+  if (jarHistoryBlockedReason(service)) return
+  jarUploadServiceId.value = ''
+  jarHistoryServiceId.value = service.id
+}
+
+function closeJarHistory() {
+  jarHistoryServiceId.value = ''
+}
+
+function onJarHistoryRestored({ jobId }) {
+  const serviceId = jarHistoryServiceId.value
+  jarHistoryServiceId.value = ''
+  onJobHistoryChanged()
+  if (serviceId && jobId) openRuntimeDock([serviceId], jobId)
 }
 
 async function runAction(action) {
@@ -1047,7 +1103,7 @@ onBeforeUnmount(() => {
       </aside>
     </main>
 
-    <div v-else class="workspace" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'dock-open': dockOpen && currentPage === 'apps' }">
+    <div v-else class="workspace" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'dock-open': dockOpen && dockAvailable }">
       <aside class="sidebar" aria-label="控制台导航">
         <button type="button" class="brand sidebar-brand" :title="sidebarCollapsed ? 'JAR Ops 应用管理' : undefined" @click="openAppsPage('')">
           <span class="brand-mark"><UiIcon name="logo" :size="22" /></span>
@@ -1115,7 +1171,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
           <div class="sync-controls">
-            <template v-if="currentPage !== 'tcp-monitors' && currentPage !== 'frontend'">
+            <template v-if="currentPage !== 'tcp-monitors' && currentPage !== 'frontend' && currentPage !== 'nginx'">
             <div v-if="currentPage === 'apps' && systemMemory" class="sys-metrics" role="status" aria-label="服务器资源" :title="systemMetricsTitle">
               <span class="sys-metric" :class="resourceTone(systemMemory.percent)">内存 <b>{{ formatBytes(systemMemory.usedBytes) }}</b><small>/ {{ formatBytes(systemMemory.totalBytes) }}</small></span>
               <span v-if="primaryDisk" class="sys-metric" :class="resourceTone(primaryDisk.percent)">磁盘 <b>{{ Math.round(primaryDisk.percent) }}%</b><small>{{ formatBytes(primaryDisk.usedBytes) }} / {{ formatBytes(primaryDisk.totalBytes) }}</small></span>
@@ -1214,7 +1270,7 @@ onBeforeUnmount(() => {
                 <Button variant="outline" @click="query = ''; statusFilter = 'all'">清除筛选</Button>
               </div>
               <Table v-else class="application-table">
-                <colgroup><col class="column-app" /><col class="column-id" /><col class="column-status" /><col class="column-pid" /><col class="column-port" /><col class="column-access" /><col class="column-actions" /></colgroup>
+                <colgroup><col class="column-app" /><col class="column-id" /><col class="column-status" /><col class="column-pid" /><col class="column-port" /><col class="column-access" /><col class="column-jar" /><col class="column-actions" /></colgroup>
                 <TableHeader>
                   <TableRow>
                     <TableHead scope="col">应用</TableHead>
@@ -1223,12 +1279,13 @@ onBeforeUnmount(() => {
                     <TableHead scope="col">PID / 内存</TableHead>
                     <TableHead scope="col">端口</TableHead>
                     <TableHead scope="col">访问地址</TableHead>
+                    <TableHead scope="col">上传 JAR</TableHead>
                     <TableHead scope="col" class="action-column">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody v-for="{ group, items } in visibleGroups" :key="group.id">
                   <TableRow class="group-row">
-                    <TableHead colspan="7" scope="rowgroup">
+                    <TableHead colspan="8" scope="rowgroup">
                       <div class="group-bar">
                         <div class="group-name"><UiIcon name="folder" :size="18" /><strong :title="group.name">{{ group.name }}</strong>
                           <span>{{ items.length === group.services?.length ? items.length : items.length + ' / ' + (group.services?.length ?? 0) }} 个应用</span>
@@ -1252,7 +1309,7 @@ onBeforeUnmount(() => {
                       </div>
                     </TableHead>
                   </TableRow>
-                  <TableRow v-if="!items.length" class="group-empty-row"><TableCell colspan="7">该业务组暂无应用</TableCell></TableRow>
+                  <TableRow v-if="!items.length" class="group-empty-row"><TableCell colspan="8">该业务组暂无应用</TableCell></TableRow>
                   <TableRow v-for="{ service, position, action } in items" :key="service.id" class="app-row">
                     <TableHead scope="row" class="app-cell">
                       <div class="app-identity">
@@ -1309,6 +1366,16 @@ onBeforeUnmount(() => {
                       <Button v-else variant="ghost" size="sm" class="access-add-btn" :disabled="isBusy(service.id)" @click="startEditAccessUrl(service)">
                         <UiIcon name="plus" :size="13" />添加链接
                       </Button>
+                    </TableCell>
+                    <TableCell class="jar-cell">
+                      <div class="jar-cell-actions">
+                        <Button size="sm" class="jar-upload-btn" :disabled="Boolean(jarUploadBlockedReason(service))"
+                          :title="jarUploadBlockedReason(service) || '上传新 JAR 并自动留存旧版本，可立即重启查看日志'"
+                          :aria-label="'上传更新 - ' + service.name" @click="openJarUpload(service)">上传更新</Button>
+                        <Button variant="outline" size="sm" class="jar-history-btn" :disabled="Boolean(jarHistoryBlockedReason(service))"
+                          :title="jarHistoryBlockedReason(service) || '查看已保留的历史 JAR 版本并还原'"
+                          :aria-label="'历史版本 - ' + service.name" @click="openJarHistory(service)">历史版本</Button>
+                      </div>
                     </TableCell>
                     <TableCell class="action-cell">
                       <div class="row-actions" role="group" :aria-label="service.name + '操作'" :aria-describedby="rowBlockedReasonId(service)">
@@ -1367,8 +1434,9 @@ onBeforeUnmount(() => {
           <div v-else class="script-settings"><p>该应用由项目脚本管理，启动参数在项目脚本中维护。</p><Button @click="askForAction('use-builtin', { scope: 'service', service: fileService })">切换为内置管理</Button></div>
         </main>
         <FrontendDeployPage v-else-if="currentPage === 'frontend'" :request="request" @uploading-change="frontendUploading = $event" @unauthorized="clearSession" />
+        <NginxPage v-else-if="currentPage === 'nginx'" :request="request" @dirty-change="fileDirty = $event" />
         <main v-else class="workspace-main" aria-labelledby="workspace-title">应用不存在或已移除。</main>
-        <RuntimeDock :open="dockOpen && currentPage === 'apps'" :active="currentPage === 'apps'" :groups="groups" :jobs="jobs"
+        <RuntimeDock :open="dockOpen && dockAvailable" :active="dockAvailable" :groups="groups" :jobs="jobs"
           :app-ids="dockAppIds" :active-app-id="dockActiveId" :job-id="dockJobId"
           @close="dockOpen = false" @close-app="closeDockApp" @focus-app="dockActiveId = $event" @open-app="focusDockApp"
           @select-job="dockJobId = $event" @open-logs="openDockInLogs" @open-job="openDockJob" />
@@ -1544,6 +1612,11 @@ onBeforeUnmount(() => {
       </DialogContent>
     </Dialog>
 
+    <JarBackupsDialog v-if="authenticated && jarHistoryService" :service="jarHistoryService" :request="request"
+      :service-busy="isBusy(jarHistoryService.id)" @close="closeJarHistory" @restored="onJarHistoryRestored" />
+    <JarUploadDialog v-if="authenticated && jarUploadService" :service="jarUploadService" :request="request" :restart="restartUploadedJar"
+      :service-busy="isBusy(jarUploadService.id)" @close="closeJarUpload" @uploaded="rowJarUploaded"
+      @uploading-change="fileUploading = $event" @navigate="navigate" />
     <LaunchArgsPanel v-if="authenticated && activeLaunchService" :service="activeLaunchService" :request="request"
       @dirty-change="settingsDirty = $event" @saving-change="settingsSaving = $event" @close="closeLaunchSettings" @saved="launchSettingsSaved" />
   </div>

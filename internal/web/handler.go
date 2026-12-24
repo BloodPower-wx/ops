@@ -38,6 +38,7 @@ type handler struct {
 	frontendMu        sync.Mutex
 	frontendTargetsMu sync.Mutex
 	updater           *panelUpdater
+	nginx             *ops.NginxManager
 	statusMu          sync.Mutex
 	statusRefresh     *statusRefresh
 }
@@ -60,6 +61,7 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 		sessions: newSessionStore(), logins: newLoginLimiter(),
 		trustedProxies: config.Server.TrustedProxyPrefixes(),
 		updater:        update,
+		nginx:          ops.NewNginxManager(config.Nginx, filepath.Join(filepath.Dir(config.Server.DBPath), "nginx-backups")),
 		jarUploads:     make(chan struct{}, 2),
 		logSearchSlots: make(chan struct{}, 2),
 	}
@@ -91,6 +93,7 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	mux.Handle("GET /api/services/{id}/files/previous", h.requireSession(http.HandlerFunc(h.previousFile)))
 	mux.Handle("GET /api/services/{id}/files", h.requireSession(http.HandlerFunc(h.browseFiles)))
 	mux.Handle("GET /api/services/{id}/jar", h.requireSession(http.HandlerFunc(h.currentJar)))
+	mux.Handle("GET /api/services/{id}/jar/backups", h.requireSession(http.HandlerFunc(h.jarBackups)))
 	mux.Handle("POST /api/services/{id}/jar", h.requireSession(http.HandlerFunc(h.uploadJar)))
 	mux.Handle("POST /api/services/{id}/jar/restore", h.requireSession(http.HandlerFunc(h.restoreJar)))
 	mux.Handle("GET /api/services/{id}/log-search", h.requireSession(http.HandlerFunc(h.searchLogs)))
@@ -121,6 +124,17 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	mux.Handle("PUT /api/services/{id}/frontend/files", h.requireSession(http.HandlerFunc(h.saveServiceFrontendFiles)))
 	mux.Handle("GET /api/frontend/custom/{id}/files", h.requireSession(http.HandlerFunc(h.browseCustomFrontendFiles)))
 	mux.Handle("PUT /api/frontend/custom/{id}/files", h.requireSession(http.HandlerFunc(h.saveCustomFrontendFiles)))
+	// nginx 配置管理：浏览/编辑配置文件，nginx -t 测试通过后才允许重载或重启。
+	mux.Handle("GET /api/nginx/status", h.requireSession(http.HandlerFunc(h.nginxStatus)))
+	mux.Handle("GET /api/nginx/files", h.requireSession(http.HandlerFunc(h.nginxFiles)))
+	mux.Handle("GET /api/nginx/file", h.requireSession(http.HandlerFunc(h.nginxFile)))
+	mux.Handle("PUT /api/nginx/file", h.requireSession(http.HandlerFunc(h.saveNginxFile)))
+	mux.Handle("GET /api/nginx/file/history", h.requireSession(http.HandlerFunc(h.nginxHistory)))
+	mux.Handle("GET /api/nginx/file/history/content", h.requireSession(http.HandlerFunc(h.nginxHistoryContent)))
+	mux.Handle("POST /api/nginx/file/restore", h.requireSession(http.HandlerFunc(h.restoreNginxBackup)))
+	mux.Handle("POST /api/nginx/test", h.requireSession(http.HandlerFunc(h.nginxTest)))
+	mux.Handle("POST /api/nginx/reload", h.requireSession(http.HandlerFunc(h.nginxReload)))
+	mux.Handle("POST /api/nginx/restart", h.requireSession(http.HandlerFunc(h.nginxRestart)))
 	if monitor != nil {
 		registerTCPMonitorRoutes(mux, h.requireSession, monitor)
 	}

@@ -51,6 +51,66 @@ test('upload entry stays visible and explains when upload is unavailable', () =>
   assert.match(page, /先切换为内置管理才能上传/)
 })
 
+test('application table has an upload JAR column right after access URL and opens the dialog in place', () => {
+  const app = read('App.vue')
+  assert.match(app, /<col class="column-access" \/><col class="column-jar" \/><col class="column-actions" \/>/)
+  assert.match(app, /<TableHead scope="col">访问地址<\/TableHead>\s*<TableHead scope="col">上传 JAR<\/TableHead>/)
+  assert.match(app, /class="jar-cell"/)
+  assert.match(app, />上传更新<\/Button>/)
+  assert.match(app, />历史版本<\/Button>/)
+  assert.match(app, /<JarUploadDialog v-if="authenticated && jarUploadService"/)
+  assert.match(app, /<JarBackupsDialog v-if="authenticated && jarHistoryService"/)
+  assert.match(app, /function jarUploadBlockedReason\(service\)/)
+  assert.match(app, /managementMode !== 'builtin'/)
+  assert.match(app, /isBusy\(service\.id\)/)
+  // Upload restart and restore must stay on the current page and show logs in the runtime dock.
+  const restart = app.match(/async function restartUploadedJar[\s\S]*?\n\}/)[0]
+  assert.match(restart, /openRuntimeDock\(\[service\.id\], job\.id\)/)
+  assert.doesNotMatch(restart, /navigate\(/)
+  assert.match(app, /currentPage\.value === 'apps' \|\| currentPage\.value === 'files'/)
+})
+
+test('history dialog retains renamed versions and restores a chosen version by id', async () => {
+  const mounted = []
+  const calls = []
+  const events = []
+  const historyRows = [
+    { id: '20261224153000-ab12', path: 'lib/app.jar', sha256: 'a'.repeat(64), size: 2048, saved: '2026-12-24T07:30:00Z' },
+    { id: '20261224150000-cd34', path: 'lib/app.jar', sha256: 'b'.repeat(64), size: 1024, saved: '2026-12-24T07:00:00Z' },
+  ]
+  const source = read('JarBackupsDialog.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+  const dialog2 = runInNewContext(`${source}\n;({ backups, loading, confirmingId, restoreVersion, load })`, {
+    computed, ref,
+    defineProps: () => ({
+      service: { id: 'app', name: '订单' },
+      serviceBusy: false,
+      request: async (url, options) => {
+        calls.push([url, options ? JSON.parse(options.body) : null])
+        if (url.endsWith('/backups')) return { path: 'lib/app.jar', backups: historyRows, limit: 20 }
+        if (url.endsWith('/restore')) return { jobId: 'restore-history-job' }
+        return { path: 'lib/app.jar', size: 4096, modified: '2026-12-24T08:00:00Z' }
+      },
+    }),
+    defineEmits: () => (...args) => events.push(args),
+    onMounted: callback => mounted.push(callback),
+    formatBytes: value => `${value} B`,
+  })
+  await Promise.all(mounted.map(cb => cb()))
+  assert.equal(dialog2.backups.value.length, 2)
+  assert.equal(dialog2.backups.value[1].id, '20261224150000-cd34')
+
+  // First click arms confirmation only; second click submits the restore.
+  await dialog2.restoreVersion(dialog2.backups.value[1])
+  assert.equal(dialog2.confirmingId.value, '20261224150000-cd34')
+  assert.equal(calls.filter(([url]) => url.endsWith('/restore')).length, 0)
+
+  await dialog2.restoreVersion(dialog2.backups.value[1])
+  assert.deepEqual(calls.filter(([url]) => url.endsWith('/restore')), [
+    ['/api/services/app/jar/restore', { path: 'lib/app.jar', sha256: 'b'.repeat(64), id: '20261224150000-cd34' }],
+  ])
+  assert.ok(events.some(([event, payload]) => event === 'restored' && payload.jobId === 'restore-history-job'))
+})
+
 test('uses current launch path or falls back to the selected filename', async () => {
   const existing = uploadDialog({ metadata: { path: 'lib/app.jar', size: 1 } })
   await existing.loaded

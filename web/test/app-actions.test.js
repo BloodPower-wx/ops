@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { computed, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref } from 'vue'
 import * as domain from '../src/domain.js'
 
 function windowDouble(overrides = {}) {
@@ -25,6 +25,7 @@ function appState(bindings, { fetch, window = windowDouble(), document = { hidde
   return runInNewContext(`${setup}\n;({ ${bindings} })`, {
     ...domain,
     computed,
+    defineAsyncComponent,
     reactive,
     ref,
     Error,
@@ -203,19 +204,28 @@ test('returning to an application file page revalidates a history request starte
   assert.equal(requests.length, 2)
 })
 
-test('restarting from the upload result sends the reviewed path and digest to the server', async () => {
+test('restarting from the upload result sends the reviewed path and digest and opens the log dock', async () => {
   const calls = []
-  const app = appState('restartUploadedJar, selectedJobId', {
-    window: windowDouble({ location: { pathname: '/apps/worker/files', search: '' } }),
+  const pushes = []
+  const app = appState('restartUploadedJar, selectedJobId, currentPage, dockOpen, dockAppIds, dockJobId', {
+    window: windowDouble({
+      location: { pathname: '/apps/worker/files', search: '' },
+      history: { pushState: (state, title, path) => pushes.push(path) },
+    }),
     fetch: async (path, options) => {
-      calls.push([path, JSON.parse(options.body)])
+      calls.push([path, options.body ? JSON.parse(options.body) : null])
       return Response.json({ jobId: 'restart-verified' }, { status: 202 })
     },
   })
   const jar = { path: 'lib/worker.jar', sha256: 'ab'.repeat(32) }
   await app.restartUploadedJar({ id: 'worker', name: 'Worker' }, jar)
-  assert.deepEqual(calls, [['/api/services/worker/actions', { action: 'restart', jar }]])
-  assert.equal(app.selectedJobId.value, 'restart-verified')
+  assert.deepEqual(calls[0], ['/api/services/worker/actions', { action: 'restart', jar }])
+  assert.equal(app.currentPage.value, 'files')
+  assert.equal(app.selectedJobId.value, '')
+  assert.equal(app.dockOpen.value, true)
+  assert.equal(app.dockJobId.value, 'restart-verified')
+  assert.deepEqual(Array.from(app.dockAppIds.value), ['worker'])
+  assert.deepEqual(pushes, [])
 })
 
 test('confirming start or restart stays on the application list and opens the runtime dock', async () => {
@@ -267,25 +277,33 @@ test('confirming stop stays on the application list', async () => {
   assert.deepEqual(pushes, [])
 })
 
-test('confirming a JAR restore submits the reviewed backup and opens operation records', async () => {
+test('confirming a JAR restore submits the reviewed backup and opens the log dock instead of activity', async () => {
   const calls = []
-  const app = appState('askForJarRestore, confirmAction, pendingAction, currentPage, jobs, selectedJobId', {
+  const pushes = []
+  const app = appState('askForJarRestore, confirmAction, pendingAction, currentPage, jobs, selectedJobId, dockOpen, dockAppIds, dockJobId', {
     fetch: async (path, options) => {
-      calls.push([path, JSON.parse(options.body)])
+      calls.push([path, options.body ? JSON.parse(options.body) : null])
       return new Response(JSON.stringify({ jobId: 'restore-1' }), {
         status: 202, headers: { 'content-type': 'application/json' },
       })
     },
-    window: windowDouble({ location: { pathname: '/apps/worker/files', search: '' } }),
+    window: windowDouble({
+      location: { pathname: '/apps/worker/files', search: '' },
+      history: { pushState: (state, title, path) => pushes.push(path) },
+    }),
   })
   const sha256 = 'ab'.repeat(32)
   app.askForJarRestore({ id: 'worker', name: 'Worker' }, { path: 'lib/app.jar', backup: { sha256 } })
   assert.equal(calls.length, 0)
   await app.confirmAction()
-  assert.deepEqual(calls, [['/api/services/worker/jar/restore', { path: 'lib/app.jar', sha256 }]])
+  assert.deepEqual(calls[0], ['/api/services/worker/jar/restore', { path: 'lib/app.jar', sha256 }])
   assert.equal(app.pendingAction.value, null)
-  assert.equal(app.currentPage.value, 'activity')
-  assert.equal(app.selectedJobId.value, 'restore-1')
+  assert.equal(app.currentPage.value, 'files')
+  assert.equal(app.selectedJobId.value, '')
+  assert.equal(app.dockOpen.value, true)
+  assert.equal(app.dockJobId.value, 'restore-1')
+  assert.deepEqual(Array.from(app.dockAppIds.value), ['worker'])
+  assert.deepEqual(pushes, [])
   assert.equal(app.jobs.value[0].action, 'restore-jar')
 })
 
