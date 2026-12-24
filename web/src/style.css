@@ -1135,8 +1135,8 @@ tbody + tbody .group-row th { border-top: 1px solid var(--line); }
 .frontend-add-fields input#frontend-custom-name { max-width: 280px; }
 .frontend-form-actions { display: flex; gap: 8px; padding-left: 100px; }
 .frontend-form-title { color: var(--ink); font-size: 13px; font-weight: 600; }
-.frontend-excluded-picker { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px; align-items: center; font-size: 13px; }
-.frontend-excluded-picker label { color: var(--secondary); font-weight: 500; }
+.frontend-excluded-picker { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; align-items: center; font-size: 13px; }
+.frontend-excluded-picker label { color: var(--secondary); font-weight: 500; white-space: nowrap; }
 .frontend-excluded-picker select { min-width: 0; height: 34px; }
 .frontend-dir-customized { padding: 0 5px; border-radius: 4px; background: var(--amber-soft); color: var(--amber); font-size: 11px; line-height: 18px; }
 .frontend-upload { display: grid; gap: 10px; margin-top: 14px; }
@@ -1185,6 +1185,8 @@ tbody + tbody .group-row th { border-top: 1px solid var(--line); }
 .frontend-files-modal .file-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: auto; }
 .frontend-files-modal .file-actions-hint { margin-right: auto; color: var(--muted); font-size: 12px; }
 .dialog-modal.frontend-upload-dialog { width: min(860px, calc(100vw - 32px)); }
+.dialog-modal.frontend-form-dialog { width: min(640px, calc(100vw - 32px)); }
+.dialog-modal.frontend-form-dialog .frontend-add-form { max-width: none; margin-top: 0; padding: 0; border: 0; background: transparent; }
 .dialog-modal.frontend-backups-dialog { width: min(860px, calc(100vw - 32px)); }
 .dialog-modal.frontend-transfer-dialog { width: min(760px, calc(100vw - 32px)); }
 .frontend-op-content { display: grid; gap: 12px; max-height: calc(100dvh - 48px); overflow-y: auto; }

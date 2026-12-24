@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import OpsDialog from './OpsDialog.vue'
 import UiIcon from './UiIcon.vue'
 import FrontendFilesDialog from './FrontendFilesDialog.vue'
@@ -467,11 +467,6 @@ function openEditForm(target) {
   addDraft.value = { name: target.name, dir: target.dir }
   addError.value = ''
   showAdd.value = true
-  nextTick(() => {
-    if (typeof document !== 'undefined') {
-      document.getElementById('frontend-add-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    }
-  })
 }
 
 async function createCustomTarget() {
@@ -731,39 +726,9 @@ onBeforeUnmount(() => {
           </select>
           <button class="button button-secondary" type="button" :disabled="exportBusy || pageBusy || loading" @click="exportFrontendJSON">{{ exportBusy ? '导出中…' : '导出 JSON' }}</button>
           <button class="button button-secondary" type="button" :disabled="pageBusy || deleteBusy || addBusy || loading" @click="openImportModal">导入 JSON</button>
-          <button class="button button-secondary" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="toggleAddForm">{{ showAdd ? '收起表单' : '新增项目' }}</button>
+          <button class="button button-secondary" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="openAddForm">新增项目</button>
         </div>
       </div>
-
-      <form v-if="showAdd" id="frontend-add-form" class="frontend-add-form" @submit.prevent="createCustomTarget">
-        <p class="frontend-form-title">{{ editingTarget ? `编辑项目：${editingTarget.name}` : '新增前端项目' }}</p>
-        <div v-if="!editingTarget && excludedTargets.length" class="frontend-excluded-picker">
-          <label for="frontend-excluded-choice">恢复已移出项目</label>
-          <select id="frontend-excluded-choice" v-model="excludedChoiceId" :disabled="addBusy || pageBusy">
-            <option value="">添加新的手动目录…</option>
-            <option v-for="item in excludedTargets" :key="item.targetId" :value="item.targetId">{{ item.groupName ? item.groupName + ' / ' : '' }}{{ item.name }}</option>
-          </select>
-        </div>
-        <div v-if="editingTarget || !excludedChoiceId" class="frontend-add-fields">
-          <template v-if="editingTarget?.kind !== 'service'">
-            <label for="frontend-custom-name">名称</label>
-            <input id="frontend-custom-name" v-model="addDraft.name" type="text" placeholder="例如：管理后台前端" :disabled="addBusy || pageBusy" />
-          </template>
-          <label for="frontend-custom-dir">发布目录</label>
-          <input id="frontend-custom-dir" v-model="addDraft.dir" type="text" :placeholder="editingTarget?.kind === 'service' ? defaultDirFor(editingTarget) : '/data/www/admin/dist'" spellcheck="false" :disabled="addBusy || pageBusy" />
-        </div>
-        <template v-if="editingTarget?.kind === 'service'">
-          <p class="field-hint">修改后上传 ZIP、文件浏览和历史版本还原都会使用该目录；也可直接清空目录框后保存恢复默认。</p>
-          <div><button class="button button-plain button-small" type="button" :disabled="addBusy" @click="addDraft.dir = defaultDirFor(editingTarget)">恢复默认目录（{{ defaultDirFor(editingTarget) }}）</button></div>
-        </template>
-        <p v-else-if="!excludedChoiceId || editingTarget" class="field-hint">名称 1–64 个字符；目录须为至少两级的绝对路径且上级目录已存在。不能选系统目录、应用目录或其上级、脚本目录、面板/数据库目录，也不能与已有前端目录重叠。</p>
-        <p v-if="excludedChoiceId && !editingTarget" class="field-hint">恢复后该项目会重新出现在前端项目列表中，默认使用上次设置的发布目录（如需调整可先恢复再点「编辑」）。</p>
-        <p v-if="addError" class="notice notice-error" role="alert"><span>{{ addError }}</span></p>
-        <div class="frontend-form-actions">
-          <button class="button button-primary" type="submit" :disabled="addBusy || pageBusy">{{ addBusy ? '正在保存…' : (excludedChoiceId && !editingTarget ? '恢复项目' : (editingTarget ? '保存修改' : '保存项目')) }}</button>
-          <button class="button button-secondary" type="button" :disabled="addBusy" @click="closeForm">{{ editingTarget ? '取消编辑' : '取消' }}</button>
-        </div>
-      </form>
 
       <div v-if="loadError" class="notice notice-error" role="alert">
         <span>{{ loadError }}</span>
@@ -836,7 +801,7 @@ onBeforeUnmount(() => {
           </table>
         </div>
         <div v-else class="frontend-empty">
-          <p>{{ loadError ? '暂时无法获取前端项目，请重试，或直接新增一个前端项目。' : (excludedTargets.length ? `当前列表为空（已有 ${excludedTargets.length} 个内置应用被移出列表）。可新增项目，或在表单里恢复已移出的项目。` : '暂无前端项目。可点击下方按钮新增项目，或在「应用管理」中登记内置应用。') }}</p>
+          <p>{{ loadError ? '暂时无法获取前端项目，请重试，或直接新增一个前端项目。' : (excludedTargets.length ? `当前列表为空（已有 ${excludedTargets.length} 个内置应用被移出列表）。可新增项目，或在「新增项目」里恢复已移出的项目。` : '暂无前端项目。可点击下方按钮新增项目，或在「应用管理」中登记内置应用。') }}</p>
           <div class="frontend-empty-action">
             <button v-if="loadError" class="button button-secondary" type="button" :disabled="refreshing" @click="refreshAll">重新加载</button>
             <button class="button button-primary" type="button" :disabled="showAdd || pageBusy" @click="openAddForm">新增项目</button>
@@ -933,6 +898,46 @@ onBeforeUnmount(() => {
             <button class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || detailLoading" @click="restoreBackup(backup)">{{ restoreName === backup.name ? '还原中…' : '还原此版本' }}</button>
           </li>
         </ul>
+      </section>
+    </OpsDialog>
+
+    <OpsDialog v-if="showAdd" class="frontend-form-dialog" labelledby="frontend-form-title" :busy="addBusy" @close="closeForm">
+      <section class="modal-section frontend-op-content" aria-labelledby="frontend-form-title">
+        <div class="modal-heading">
+          <div>
+            <h2 id="frontend-form-title">{{ editingTarget ? `编辑项目 · ${editingTarget.name}` : '新增前端项目' }}</h2>
+            <p class="confirm-copy">{{ editingTarget?.kind === 'service' ? '修改内置应用的发布目录，不会改动应用本身或删除旧目录文件。' : (editingTarget ? '修改手动项目的名称和服务器发布目录。' : '添加自定义前端目录，或恢复之前移出列表的内置应用。') }}</p>
+          </div>
+          <button class="icon-button" type="button" aria-label="关闭编辑窗口" :disabled="addBusy" @click="closeForm"><UiIcon name="close" /></button>
+        </div>
+        <form id="frontend-add-form" class="frontend-add-form" @submit.prevent="createCustomTarget">
+          <div v-if="!editingTarget && excludedTargets.length" class="frontend-excluded-picker">
+            <label for="frontend-excluded-choice">恢复已移出项目</label>
+            <select id="frontend-excluded-choice" v-model="excludedChoiceId" :disabled="addBusy || pageBusy">
+              <option value="">添加新的手动目录…</option>
+              <option v-for="item in excludedTargets" :key="item.targetId" :value="item.targetId">{{ item.groupName ? item.groupName + ' / ' : '' }}{{ item.name }}</option>
+            </select>
+          </div>
+          <div v-if="editingTarget || !excludedChoiceId" class="frontend-add-fields">
+            <template v-if="editingTarget?.kind !== 'service'">
+              <label for="frontend-custom-name">名称</label>
+              <input id="frontend-custom-name" v-model="addDraft.name" type="text" placeholder="例如：管理后台前端" :disabled="addBusy || pageBusy" />
+            </template>
+            <label for="frontend-custom-dir">发布目录</label>
+            <input id="frontend-custom-dir" v-model="addDraft.dir" type="text" :placeholder="editingTarget?.kind === 'service' ? defaultDirFor(editingTarget) : '/data/www/admin/dist'" spellcheck="false" :disabled="addBusy || pageBusy" />
+          </div>
+          <template v-if="editingTarget?.kind === 'service'">
+            <p class="field-hint">修改后上传 ZIP、文件浏览和历史版本还原都会使用该目录；也可直接清空目录框后保存恢复默认。</p>
+            <div><button class="button button-plain button-small" type="button" :disabled="addBusy" @click="addDraft.dir = defaultDirFor(editingTarget)">恢复默认目录（{{ defaultDirFor(editingTarget) }}）</button></div>
+          </template>
+          <p v-else-if="!excludedChoiceId || editingTarget" class="field-hint">名称 1–64 个字符；目录须为至少两级的绝对路径且上级目录已存在。不能选系统目录、应用目录或其上级、脚本目录、面板/数据库目录，也不能与已有前端目录重叠。</p>
+          <p v-if="excludedChoiceId && !editingTarget" class="field-hint">恢复后该项目会重新出现在前端项目列表中，默认使用上次设置的发布目录（如需调整可先恢复再点「编辑」）。</p>
+          <p v-if="addError" class="notice notice-error" role="alert"><span>{{ addError }}</span></p>
+          <div class="frontend-form-actions">
+            <button class="button button-primary" type="submit" :disabled="addBusy || pageBusy">{{ addBusy ? '正在保存…' : (excludedChoiceId && !editingTarget ? '恢复项目' : (editingTarget ? '保存修改' : '保存项目')) }}</button>
+            <button class="button button-secondary" type="button" :disabled="addBusy" @click="closeForm">取消</button>
+          </div>
+        </form>
       </section>
     </OpsDialog>
 
