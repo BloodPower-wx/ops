@@ -1074,3 +1074,32 @@ tbody + tbody .group-row th { border-top: 1px solid var(--line); }
   .logs-workspace .logs-grid { display: block; }
   .logs-workspace .logs-pane { height: 56vh; min-height: 340px; }
 }
+
+/* ============================================================
+   前端发布
+   ============================================================ */
+.frontend-page { display: grid; gap: 14px; max-width: 980px; align-content: start; }
+.frontend-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.frontend-intro h2 { font-size: 18px; font-weight: 600; color: var(--ink); }
+.frontend-intro p { margin-top: 4px; color: var(--secondary); font-size: 13px; line-height: 1.65; }
+.frontend-intro code, .frontend-panel code { padding: 1px 5px; border-radius: 4px; background: var(--tint); font-size: 12px; overflow-wrap: anywhere; }
+.frontend-empty { padding: 28px 16px; border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--muted); text-align: center; background: var(--surface); }
+.frontend-panel { padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--card-shadow); }
+.frontend-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.frontend-panel-head h3 { font-size: 15px; font-weight: 600; color: var(--ink); }
+.frontend-panel-head p { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+.frontend-select { min-width: 240px; max-width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 13px; }
+.frontend-summary { display: grid; gap: 8px; margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.frontend-summary > div { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px; align-items: baseline; font-size: 13px; }
+.frontend-summary dt { color: var(--muted); }
+.frontend-summary dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.frontend-upload { display: grid; gap: 10px; margin-top: 14px; }
+.frontend-upload progress { width: 100%; height: 8px; }
+.frontend-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.frontend-backups { display: grid; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.frontend-backups li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); font-size: 12px; }
+.frontend-backups li span { color: var(--muted); white-space: nowrap; }
+@media (max-width: 740px) {
+  .frontend-panel-head, .frontend-intro { flex-direction: column; }
+  .frontend-select { width: 100%; min-width: 0; }
+}

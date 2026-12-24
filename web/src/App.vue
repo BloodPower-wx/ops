@@ -4,6 +4,7 @@ import ActivityPage from './ActivityPage.vue'
 import LogsPage from './LogsPage.vue'
 import TCPMonitorsPage from './TCPMonitorsPage.vue'
 import FilesPage from './FilesPage.vue'
+import FrontendDeployPage from './FrontendDeployPage.vue'
 import InventoryTransfer from './InventoryTransfer.vue'
 import RuntimeDock from './RuntimeDock.vue'
 import LaunchArgsPanel from './LaunchArgsPanel.vue'
@@ -87,12 +88,13 @@ const currentPage = computed(() => {
   if (routePath.value === '/logs') return 'logs'
   if (routePath.value === '/tcp-monitors') return 'tcp-monitors'
   if (routePath.value === '/activity') return 'activity'
+  if (routePath.value === '/frontend') return 'frontend'
   if (/^\/apps\/[^/]+\/files$/.test(routePath.value)) return 'files'
   if (/^\/apps\/[^/]+\/settings$/.test(routePath.value)) return 'settings'
   return 'apps'
 })
 const pageTitle = computed(() => ({
-  apps: '应用管理', logs: '日志中心', 'tcp-monitors': '中间件监测', activity: '操作记录', files: '项目文件', settings: '启动配置',
+  apps: '应用管理', logs: '日志中心', 'tcp-monitors': '中间件监测', activity: '操作记录', files: '项目文件', settings: '启动配置', frontend: '前端发布',
 })[currentPage.value])
 const appsHeaderTitle = computed(() => currentPage.value === 'apps' && selectedGroup.value ? selectedGroup.value.name : '全部应用')
 const runningCount = computed(() => services.value.filter(service => serviceState(service) === 'running').length)
@@ -134,6 +136,7 @@ const workspaceLinks = [
   { page: 'logs', path: '/logs', label: '日志中心', icon: 'terminal' },
   { page: 'tcp-monitors', path: '/tcp-monitors', label: '中间件监测', icon: 'server' },
   { page: 'activity', path: '/activity', label: '操作记录', icon: 'activity' },
+  { page: 'frontend', path: '/frontend', label: '前端发布', icon: 'upload' },
 ]
 const serviceActions = [
   { id: 'start', label: '启动', icon: 'play' },
@@ -1076,7 +1079,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
           <div class="sync-controls">
-            <template v-if="currentPage !== 'tcp-monitors'">
+            <template v-if="currentPage !== 'tcp-monitors' && currentPage !== 'frontend'">
             <span v-if="currentPage !== 'activity'" class="sync-label" :class="{ 'sync-error': pageError, 'sync-pending': !lastUpdated }">
               <i></i>{{ pageError ? '同步失败' : lastUpdated ? '同步于 ' + formatTime(lastUpdated) : '等待同步' }}
             </span>
@@ -1323,6 +1326,7 @@ onBeforeUnmount(() => {
             @dirty-change="settingsDirty = $event" @saving-change="settingsSaving = $event" @saved="launchSettingsSaved" />
           <div v-else class="script-settings"><p>该应用由项目脚本管理，启动参数在项目脚本中维护。</p><Button @click="askForAction('use-builtin', { scope: 'service', service: fileService })">切换为内置管理</Button></div>
         </main>
+        <FrontendDeployPage v-else-if="currentPage === 'frontend'" :request="request" />
         <main v-else class="workspace-main" aria-labelledby="workspace-title">应用不存在或已移除。</main>
         <RuntimeDock :open="dockOpen && currentPage === 'apps'" :active="currentPage === 'apps'" :groups="groups" :jobs="jobs"
           :app-ids="dockAppIds" :active-app-id="dockActiveId" :job-id="dockJobId"

@@ -35,6 +35,7 @@ type handler struct {
 	logSearchSlots chan struct{}
 	jarUploads     chan struct{}
 	jarCommitMu    sync.Mutex
+	frontendMu     sync.Mutex
 	updater        *panelUpdater
 	statusMu       sync.Mutex
 	statusRefresh  *statusRefresh
@@ -100,6 +101,10 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	mux.Handle("POST /api/panel/update", h.requireSession(http.HandlerFunc(h.uploadPanelUpdate)))
 	mux.Handle("POST /api/panel/update/rollback", h.requireSession(http.HandlerFunc(h.rollbackPanelUpdate)))
 	mux.Handle("POST /api/panel/update/restart", h.requireSession(http.HandlerFunc(h.restartPanel)))
+	// 前端发布：上传 zip 后替换 <应用目录>/front/dist，旧版本按时间戳备份。
+	mux.Handle("GET /api/frontend/targets", h.requireSession(http.HandlerFunc(h.frontendTargets)))
+	mux.Handle("GET /api/services/{id}/frontend", h.requireSession(http.HandlerFunc(h.frontendInfo)))
+	mux.Handle("POST /api/services/{id}/frontend", h.requireSession(http.HandlerFunc(h.deployFrontend)))
 	if monitor != nil {
 		registerTCPMonitorRoutes(mux, h.requireSession, monitor)
 	}
