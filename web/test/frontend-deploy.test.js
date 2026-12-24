@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { computed, nextTick, ref, shallowRef } from 'vue'
+import { computed, nextTick, reactive, ref, shallowRef } from 'vue'
+import { flattenTree } from '../src/fileTree.js'
 
 const read = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 const flush = () => new Promise(resolve => setTimeout(resolve, 10))
@@ -51,6 +52,7 @@ function deployPage({ onUpload, request, confirm } = {}) {
     result, showAdd, addDraft, addError, deleteError, maxBytes, canSubmitUpload, progressPercent, fileProblem,
     chooseFile, clearSelectedFile, onDragOver, onDragLeave, onDrop, startUpload, cancelUpload, loadTargets, loadInfo,
     refreshAll, selectTarget, goUpload, clearFilters, formatBytes, createCustomTarget, deleteCustomTarget,
+    restoreBusy, restoreName, restoreError, restoreResult, restoreBackup, filesTarget, openFiles, onFrontendFileSaved,
   })`, {
     computed, nextTick, ref, shallowRef, AbortController,
     defineProps: () => ({
@@ -72,6 +74,14 @@ function deployPage({ onUpload, request, confirm } = {}) {
           state.targets = state.targets.filter(target => target.targetId !== 'ft_1')
           delete state.infos[path]
           return null
+        }
+        if (path === '/api/services/app/frontend/restore' && method === 'POST') {
+          const body = JSON.parse(options.body)
+          return { path: 'front/dist', dir: '/srv/app/front/dist', backup: 'dist20261224125959', restoredFrom: body.backup, files: 3, size: 3000, pruned: 0 }
+        }
+        if (path === '/api/frontend/custom/ft_1/restore' && method === 'POST') {
+          const body = JSON.parse(options.body)
+          return { path: '/data/site/dist', dir: '/data/site/dist', backup: 'dist20261224125858', restoredFrom: body.backup, files: 2, size: 2000, pruned: 0 }
         }
         if (state.infos[path]) return state.infos[path]
         throw new Error('unexpected request ' + path)
@@ -478,4 +488,209 @@ test('blocks custom address creation during upload and rejects unsafe server dir
   await page.createCustomTarget()
   assert.match(page.addError.value, /系统目录/)
   assert.equal(page.selectedId.value, 'app')
+})
+
+test('restores a backup after confirmation, emits busy flag and refreshes info', async () => {
+  let allow = false
+  const { page, requests, emitted, confirms, loaded } = deployPage({ confirm: () => allow })
+  await loaded
+  page.chooseFile({ target: { files: [zipFile()] } })
+
+  await page.restoreBackup({ name: 'dist20261224000000' })
+  assert.equal(confirms.length, 1)
+  assert.match(confirms[0], /还原前的版本|当前目录会先自动备份/)
+  assert.equal(requests.some(([p, m]) => p === '/api/services/app/frontend/restore' && m === 'POST'), false)
+
+  allow = true
+  await page.restoreBackup({ name: 'dist20261224000000' })
+  const restoreCall = requests.find(([p, m]) => p === '/api/services/app/frontend/restore' && m === 'POST')
+  assert.ok(restoreCall)
+  assert.deepEqual(JSON.parse(restoreCall[2]), { backup: 'dist20261224000000' })
+  assert.equal(page.restoreResult.value.restoredFrom, 'dist20261224000000')
+  assert.equal(page.restoreResult.value.backup, 'dist20261224125959')
+  assert.equal(page.restoreError.value, '')
+  assert.equal(page.restoreBusy.value, false)
+  assert.deepEqual(emitted, [['uploading-change', true], ['uploading-change', false]])
+})
+
+test('restore blocks upload/switch/unload while running and reports server errors', async () => {
+  let pending
+  let failRestore = false
+  const { page, listeners, loaded } = deployPage({
+    request: async (path, options = {}) => {
+      if (path === '/api/services/app/frontend/restore' && options.method === 'POST') {
+        if (failRestore) throw Object.assign(new Error('历史版本缺少 index.html'), { status: 400 })
+        return new Promise(resolve => { pending = resolve })
+      }
+      if (path === '/api/frontend/targets') return { targets: [
+        { kind: 'service', targetId: 'app', serviceId: 'app', name: 'App', dir: '/srv/app/front/dist' },
+        { kind: 'service', targetId: 'other', serviceId: 'other', name: 'Other', dir: '/srv/other/front/dist' },
+      ], maxUploadBytes: 200 << 20 }
+      if (path === '/api/services/other/frontend') return { targetId: 'other', dir: '/srv/other/front/dist', fileCount: 0, size: 0, distExists: false, backups: [] }
+      if (path === '/api/services/app/frontend') return { targetId: 'app', dir: '/srv/app/front/dist', fileCount: 1, size: 10, distExists: true, backups: [] }
+      throw new Error('unexpected ' + path)
+    },
+  })
+  await loaded
+  page.chooseFile({ target: { files: [zipFile()] } })
+
+  const running = page.restoreBackup({ name: 'dist20261224000000' })
+  assert.equal(page.restoreBusy.value, true)
+  assert.equal(page.canSubmitUpload.value, false)
+  page.selectTarget('other')
+  assert.equal(page.selectedId.value, 'app', 'cannot switch target while restoring')
+  await page.refreshAll()
+  assert.equal(page.refreshing.value, false, 'manual refresh skipped while restoring')
+  let prevented = false
+  listeners.beforeunload({ preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+
+  pending({ path: 'front/dist', dir: '/srv/app/front/dist', backup: 'distB', restoredFrom: 'dist20261224000000', files: 1, size: 10 })
+  await running
+  assert.equal(page.restoreBusy.value, false)
+  assert.equal(page.restoreResult.value.restoredFrom, 'dist20261224000000')
+
+  failRestore = true
+  await page.restoreBackup({ name: 'dist20261224000000' })
+  assert.match(page.restoreError.value, /index\.html/)
+  assert.equal(page.restoreResult.value, null)
+  assert.equal(page.restoreBusy.value, false)
+})
+
+function filesDialogPage({ target, request, confirm = () => true } = {}) {
+  const mounted = []
+  const unmountedHooks = []
+  const requests = []
+  const emitted = []
+  const listeners = {}
+  const resolvedTarget = target || { kind: 'service', targetId: 'app', serviceId: 'app', name: 'App', dir: '/srv/app/front/dist' }
+  const setup = read('FrontendFilesDialog.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+  const page = runInNewContext(`${setup}\n;({ rows, current, currentPath, draft, original, dirty, editable, error, notice, rootLoading, folderError, toggleFolder, openFile, save, resetDraft, reloadCurrent, requestClose, refreshTree, loadRoot, endpoint })`, {
+    computed, reactive, ref, onMounted: cb => mounted.push(cb), onBeforeUnmount: cb => unmountedHooks.push(cb),
+    defineProps: () => ({ target: resolvedTarget, pageBusy: false, request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      requests.push([path, method, options])
+      if (request) return request(path, options)
+      throw new Error('unexpected request ' + path)
+    } }),
+    defineEmits: () => (name, value) => emitted.push([name, value]),
+    flattenTree,
+    window: {
+      confirm,
+      addEventListener: (type, handler) => { listeners[type] = handler },
+      removeEventListener: type => { delete listeners[type] },
+    },
+  })
+  mounted.forEach(cb => cb())
+  return { page, requests, emitted, listeners, loaded: flush(), unmount: () => unmountedHooks.forEach(cb => cb()) }
+}
+
+test('files dialog lazily expands tree, edits text with CRLF preserved, and saves via If-Match without backup', async () => {
+  const versionV1 = 'version-1'
+  const dialog = filesDialogPage({
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      const url = new URL('http://localhost' + path)
+      const rel = url.searchParams.get('path') ?? ''
+      if (method === 'GET' && rel === '') return { type: 'directory', entries: [
+        { name: 'assets', directory: true, size: 0, available: true },
+        { name: 'index.html', directory: false, size: 40, available: true },
+      ] }
+      if (method === 'GET' && rel === 'assets') return { type: 'directory', entries: [{ name: 'app.js', directory: false, size: 20, available: true }] }
+      if (method === 'GET' && rel === 'assets/app.js') return { type: 'file', preview: true, size: 20, version: versionV1, content: 'let a = 1\r\nlet b = 2\r\n' }
+      if (method === 'PUT' && rel === 'assets/app.js') return { type: 'file', preview: true, size: 22, version: 'version-2', modified: '2026-12-24T05:00:00Z' }
+      throw new Error('unexpected ' + method + ' ' + path)
+    },
+  })
+  await dialog.loaded
+  assert.equal(dialog.page.rootLoading.value, false)
+  assert.equal(dialog.page.rows.value.length, 2)
+
+  await dialog.page.toggleFolder('assets')
+  assert.equal(dialog.page.rows.value.length, 3)
+  assert.equal(dialog.page.rows.value[1].path, 'assets/app.js')
+
+  await dialog.page.openFile('assets/app.js')
+  assert.equal(dialog.page.draft.value, 'let a = 1\nlet b = 2\n')
+  assert.equal(dialog.page.dirty.value, false)
+  dialog.page.draft.value = 'let a = 9\nlet b = 2\n'
+  assert.equal(dialog.page.dirty.value, true)
+  assert.equal(dialog.page.editable.value, true)
+
+  await dialog.page.save()
+  const put = dialog.requests.find(([, method]) => method === 'PUT')
+  assert.ok(put)
+  assert.equal(put[2].headers['If-Match'], versionV1)
+  assert.equal(JSON.parse(put[2].body).content, 'let a = 9\r\nlet b = 2\r\n', 'CRLF line endings preserved on save')
+  assert.equal(dialog.page.dirty.value, false)
+  assert.match(dialog.page.notice.value, /未生成历史备份/)
+  assert.ok(dialog.emitted.some(([event]) => event === 'saved'))
+})
+
+test('files dialog guards dirty file switches, close, 412 conflicts and binary files', async () => {
+  let allow = false
+  const dialog = filesDialogPage({
+    confirm: () => allow,
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      const url = new URL('http://localhost' + path)
+      const rel = url.searchParams.get('path') ?? ''
+      if (method === 'GET' && rel === '') return { type: 'directory', entries: [
+        { name: 'index.html', directory: false, size: 5, available: true },
+        { name: 'img.png', directory: false, size: 900, available: true },
+      ] }
+      if (method === 'GET' && rel === 'index.html') return { type: 'file', preview: true, content: '<p>a</p>', version: 'v1' }
+      if (method === 'GET' && rel === 'other.html') return { type: 'file', preview: true, content: '<p>other</p>', version: 'v2' }
+      if (method === 'GET' && rel === 'img.png') return { type: 'file', preview: false, size: 900 }
+      if (method === 'PUT' && rel === 'index.html') throw Object.assign(new Error('文件已在服务器上发生变化，请重新加载后再保存'), { status: 412 })
+      throw new Error('unexpected ' + method + ' ' + path)
+    },
+  })
+  await dialog.loaded
+  await dialog.page.openFile('index.html')
+  dialog.page.draft.value = '<p>draft</p>'
+
+  // Switch to another file while dirty, declining confirm keeps draft.
+  await dialog.page.openFile('other.html')
+  assert.equal(dialog.page.currentPath.value, 'index.html')
+  assert.equal(dialog.page.draft.value, '<p>draft</p>')
+
+  // Close declined -> not closed; close accepted -> emits close.
+  dialog.page.requestClose()
+  assert.equal(dialog.emitted.some(([e]) => e === 'close'), false)
+  allow = true
+  dialog.page.requestClose()
+  assert.equal(dialog.emitted.some(([e]) => e === 'close'), true)
+
+  // 412 conflict preserves draft and mentions reloading.
+  await dialog.page.save()
+  assert.equal(dialog.page.draft.value, '<p>draft</p>')
+  assert.match(dialog.page.error.value, /草稿已保留/)
+
+  // Binary file not previewable -> editable false and cannot save.
+  allow = false
+  await dialog.page.openFile('img.png', { force: true })
+  assert.equal(dialog.page.editable.value, false)
+  await dialog.page.save()
+  assert.equal(dialog.page.error.value, '')
+})
+
+test('files dialog handles missing directory on root load with retry state', async () => {
+  let fail = true
+  const dialog = filesDialogPage({
+    target: { kind: 'custom', targetId: 'ft_1', name: '空目录', dir: '/data/new/dist' },
+    request: async path => {
+      if (fail) throw Object.assign(new Error('目录或文件不存在（前端目录可能尚未发布）'), { status: 404 })
+      return { type: 'directory', entries: [{ name: 'index.html', directory: false, size: 10, available: true }] }
+    },
+  })
+  await dialog.loaded
+  assert.equal(dialog.page.rootLoading.value, false)
+  assert.match(dialog.page.folderError.value, /尚未发布/)
+  assert.equal(dialog.page.endpoint.value, '/api/frontend/custom/ft_1/files')
+
+  fail = false
+  await dialog.page.loadRoot()
+  assert.equal(dialog.page.folderError.value, '')
+  assert.equal(dialog.page.rows.value.length, 1)
 })

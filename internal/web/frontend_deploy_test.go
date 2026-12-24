@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -440,5 +441,328 @@ func TestCustomFrontendTargetRejectsUnsafeDirs(t *testing.T) {
 				t.Fatalf("dir %q status = %d, want 400: %s", tc.dir, res.Code, res.Body.String())
 			}
 		})
+	}
+}
+
+func deployFrontendFixture(t *testing.T, handler http.Handler, cookie *http.Cookie, files map[string]string) frontendDeployResult {
+	t.Helper()
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, frontendUploadRequest(t, cookie, "dist.zip", frontendZipFixture(t, files)))
+	if res.Code != http.StatusOK {
+		t.Fatalf("deploy status = %d: %s", res.Code, res.Body.String())
+	}
+	return decodeFrontendResult(t, res)
+}
+
+func TestFrontendRestoreRoundTripKeepsSourceAndBacksUpCurrent(t *testing.T) {
+	handler, _, cookie, _, frontDir := frontendTestHandler(t)
+	deployFrontendFixture(t, handler, cookie, map[string]string{"index.html": "v1", "assets/app.js": "js1"})
+	second := deployFrontendFixture(t, handler, cookie, map[string]string{"index.html": "v2", "assets/extra.js": "extra-v2"})
+	v1Backup := second.Backup
+
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/services/app/frontend/restore", map[string]string{"backup": v1Backup}))
+	if res.Code != http.StatusOK {
+		t.Fatalf("restore status = %d: %s", res.Code, res.Body.String())
+	}
+	restored := decodeFrontendResult(t, res)
+	if restored.RestoredFrom != v1Backup || restored.Backup == "" || restored.Backup == v1Backup {
+		t.Fatalf("unexpected restore result: %#v", restored)
+	}
+	if got, _ := os.ReadFile(filepath.Join(frontDir, "dist", "index.html")); string(got) != "v1" {
+		t.Fatalf("restored index = %q, want v1", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(frontDir, "dist", "assets", "app.js")); string(got) != "js1" {
+		t.Fatalf("restored assets/app.js = %q, want js1", got)
+	}
+	if _, err := os.Stat(filepath.Join(frontDir, "dist", "assets", "extra.js")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale file from replaced version still present: err=%v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(frontDir, restored.Backup, "index.html")); string(got) != "v2" {
+		t.Fatalf("pre-restore backup index = %q, want v2", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(frontDir, v1Backup, "index.html")); string(got) != "v1" {
+		t.Fatalf("source backup must be preserved, got %q", got)
+	}
+
+	infoRes := httptest.NewRecorder()
+	handler.ServeHTTP(infoRes, frontendJSONRequest(t, cookie, http.MethodGet, "/api/services/app/frontend", nil))
+	var info frontendTargetInfo
+	if err := json.Unmarshal(infoRes.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, b := range info.Backups {
+		seen[b.Name] = true
+	}
+	if !seen[restored.Backup] || !seen[v1Backup] {
+		t.Fatalf("backups list missing restored or source backup: %#v", info.Backups)
+	}
+
+	// Roll forward again from the pre-restore backup.
+	again := httptest.NewRecorder()
+	handler.ServeHTTP(again, frontendJSONRequest(t, cookie, http.MethodPost, "/api/services/app/frontend/restore", map[string]string{"backup": restored.Backup}))
+	if again.Code != http.StatusOK {
+		t.Fatalf("second restore status = %d: %s", again.Code, again.Body.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(frontDir, "dist", "index.html")); string(got) != "v2" {
+		t.Fatalf("rolled-forward index = %q, want v2", got)
+	}
+}
+
+func TestFrontendRestoreRejectsUnsafeOrInvalidBackups(t *testing.T) {
+	handler, _, cookie, _, frontDir := frontendTestHandler(t)
+	distDir := filepath.Join(frontDir, "dist")
+	parent := frontDir
+
+	noIndex := filepath.Join(parent, "dist19990101000001")
+	os.MkdirAll(noIndex, 0o755)
+	outside := t.TempDir()
+	os.WriteFile(filepath.Join(outside, "index.html"), []byte("outside-secret"), 0o644)
+	if err := os.Symlink(outside, filepath.Join(parent, "dist19990101000002")); err != nil {
+		t.Fatal(err)
+	}
+	linkedInside := filepath.Join(parent, "dist19990101000003")
+	os.MkdirAll(linkedInside, 0o755)
+	os.WriteFile(filepath.Join(linkedInside, "index.html"), []byte("linked-v0"), 0o644)
+	os.Symlink(filepath.Join(outside, "index.html"), filepath.Join(linkedInside, "leak.html"))
+
+	cases := []struct {
+		name   string
+		backup string
+		want   int
+	}{
+		{"empty", "", http.StatusBadRequest},
+		{"plain dir name", "dist", http.StatusBadRequest},
+		{"traversal", "../dist19990101000001", http.StatusBadRequest},
+		{"wrong prefix", "other19990101000001", http.StatusBadRequest},
+		{"missing", "dist19990101000099", http.StatusNotFound},
+		{"backup without index", "dist19990101000001", http.StatusBadRequest},
+		{"symlink backup", "dist19990101000002", http.StatusConflict},
+		{"symlink inside backup", "dist19990101000003", http.StatusConflict},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/services/app/frontend/restore", map[string]string{"backup": tc.backup}))
+			if res.Code != tc.want {
+				t.Fatalf("restore %q status = %d, want %d: %s", tc.backup, res.Code, tc.want, res.Body.String())
+			}
+			if got, _ := os.ReadFile(filepath.Join(distDir, "index.html")); string(got) != "old index" {
+				t.Fatalf("live index.html changed on rejected restore: %q", got)
+			}
+		})
+	}
+
+	unauth := httptest.NewRecorder()
+	handler.ServeHTTP(unauth, frontendJSONRequest(t, nil, http.MethodPost, "/api/services/app/frontend/restore", map[string]string{"backup": "dist19990101000003"}))
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated restore status = %d", unauth.Code)
+	}
+}
+
+func TestFrontendRestoreCustomTarget(t *testing.T) {
+	handler, _, cookie, _, _ := frontendTestHandler(t)
+	siteRoot := t.TempDir()
+	targetDir := filepath.Join(siteRoot, "dist")
+	os.MkdirAll(targetDir, 0o755)
+	os.WriteFile(filepath.Join(targetDir, "index.html"), []byte("custom-v1"), 0o644)
+	backupName := "dist20261224090000"
+	os.MkdirAll(filepath.Join(siteRoot, backupName), 0o755)
+	os.WriteFile(filepath.Join(siteRoot, backupName, "index.html"), []byte("custom-v0"), 0o644)
+
+	createRes := httptest.NewRecorder()
+	handler.ServeHTTP(createRes, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": "自定义站", "dir": targetDir}))
+	if createRes.Code != http.StatusCreated {
+		t.Fatalf("create custom status = %d: %s", createRes.Code, createRes.Body.String())
+	}
+	var created frontendTargetSummary
+	if err := json.Unmarshal(createRes.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom/"+created.CustomID+"/restore", map[string]string{"backup": backupName}))
+	if res.Code != http.StatusOK {
+		t.Fatalf("custom restore status = %d: %s", res.Code, res.Body.String())
+	}
+	result := decodeFrontendResult(t, res)
+	if result.Dir != targetDir || result.RestoredFrom != backupName || result.Backup == "" {
+		t.Fatalf("unexpected custom restore result: %#v", result)
+	}
+	if got, _ := os.ReadFile(filepath.Join(targetDir, "index.html")); string(got) != "custom-v0" {
+		t.Fatalf("custom restored content = %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(siteRoot, result.Backup, "index.html")); string(got) != "custom-v1" {
+		t.Fatalf("custom pre-restore backup content = %q", got)
+	}
+}
+
+type frontendFileBrowseResponse struct {
+	Type    string `json:"type"`
+	Entries []struct {
+		Name      string `json:"name"`
+		Directory bool   `json:"directory"`
+		Available bool   `json:"available"`
+	} `json:"entries"`
+	Size    int64  `json:"size"`
+	Preview bool   `json:"preview"`
+	Content string `json:"content"`
+	Version string `json:"version"`
+}
+
+func TestFrontendFilesBrowseAndEditWithoutBackup(t *testing.T) {
+	handler, _, cookie, _, frontDir := frontendTestHandler(t)
+	distDir := filepath.Join(frontDir, "dist")
+	os.MkdirAll(filepath.Join(distDir, "assets"), 0o755)
+	os.WriteFile(filepath.Join(distDir, "assets", "app.js"), []byte("console.log('hi')"), 0o644)
+	os.WriteFile(filepath.Join(distDir, "blob.bin"), []byte{0, 1, 2, 0xff}, 0o644)
+	secretOutside := filepath.Join(filepath.Dir(frontDir), "outside-secret.txt")
+	os.WriteFile(secretOutside, []byte("DO-NOT-LEAK"), 0o644)
+	os.Symlink(secretOutside, filepath.Join(distDir, "escape.txt"))
+
+	getJSON := func(rawURL string, cookie *http.Cookie) (*httptest.ResponseRecorder, frontendFileBrowseResponse) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		var body frontendFileBrowseResponse
+		if res.Code == http.StatusOK {
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return res, body
+	}
+
+	rootRes, listing := getJSON("/api/services/app/frontend/files", cookie)
+	if rootRes.Code != http.StatusOK {
+		t.Fatalf("browse root status = %d: %s", rootRes.Code, rootRes.Body.String())
+	}
+	byName := map[string]bool{}
+	for _, e := range listing.Entries {
+		byName[e.Name] = e.Available
+	}
+	if !byName["index.html"] || !byName["assets"] || byName["escape.txt"] {
+		t.Fatalf("unexpected root listing availability: %#v", listing.Entries)
+	}
+
+	_, fileBody := getJSON("/api/services/app/frontend/files?path=assets/app.js", cookie)
+	if !fileBody.Preview || fileBody.Content != "console.log('hi')" || fileBody.Version == "" {
+		t.Fatalf("unexpected file preview: %#v", fileBody)
+	}
+
+	for _, badPath := range []string{"../outside-secret.txt", "..%2Foutside-secret.txt", "escape.txt"} {
+		res, _ := getJSON("/api/services/app/frontend/files?path="+badPath, cookie)
+		if res.Code != http.StatusBadRequest || strings.Contains(res.Body.String(), "DO-NOT-LEAK") {
+			t.Fatalf("unsafe path %q status=%d body=%s", badPath, res.Code, res.Body.String())
+		}
+	}
+	binRes, binBody := getJSON("/api/services/app/frontend/files?path=blob.bin", cookie)
+	if binRes.Code != http.StatusOK || binBody.Preview || binBody.Content != "" {
+		t.Fatalf("binary file must not be previewed: code=%d body=%#v", binRes.Code, binBody)
+	}
+
+	// Save valid edit: content replaced atomically, no backup dir created.
+	putReq := frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/files?path=assets/app.js", map[string]string{"content": "console.log('edited')" + strings.Repeat("中", 100)})
+	putReq.Header.Set("If-Match", fileBody.Version)
+	putRes := httptest.NewRecorder()
+	handler.ServeHTTP(putRes, putReq)
+	if putRes.Code != http.StatusOK {
+		t.Fatalf("save status = %d: %s", putRes.Code, putRes.Body.String())
+	}
+	var saved frontendFileBrowseResponse
+	if err := json.Unmarshal(putRes.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version == "" || saved.Version == fileBody.Version {
+		t.Fatalf("save should return new version: %#v", saved)
+	}
+	if got, _ := os.ReadFile(filepath.Join(distDir, "assets", "app.js")); !strings.HasPrefix(string(got), "console.log('edited')中") {
+		t.Fatalf("saved file content mismatch, len=%d", len(got))
+	}
+
+	// Stale If-Match rejected with 412 and draft change does not touch disk.
+	staleReq := frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/files?path=assets/app.js", map[string]string{"content": "overwrite"})
+	staleReq.Header.Set("If-Match", fileBody.Version)
+	staleRes := httptest.NewRecorder()
+	handler.ServeHTTP(staleRes, staleReq)
+	if staleRes.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale save status = %d, want 412", staleRes.Code)
+	}
+
+	noMatchReq := frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/files?path=assets/app.js", map[string]string{"content": "x"})
+	noMatchRes := httptest.NewRecorder()
+	handler.ServeHTTP(noMatchRes, noMatchReq)
+	if noMatchRes.Code != http.StatusPreconditionRequired {
+		t.Fatalf("missing If-Match status = %d, want 428", noMatchRes.Code)
+	}
+
+	badUTF8Req := frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/files?path=assets/app.js", map[string]string{"content": "a\x00b"})
+	badUTF8Req.Header.Set("If-Match", saved.Version)
+	badUTF8Res := httptest.NewRecorder()
+	handler.ServeHTTP(badUTF8Res, badUTF8Req)
+	if badUTF8Res.Code != http.StatusBadRequest {
+		t.Fatalf("NUL byte save status = %d, want 400", badUTF8Res.Code)
+	}
+
+	entries, _ := os.ReadDir(frontDir)
+	for _, entry := range entries {
+		if isFrontendBackupName("dist", entry.Name()) || strings.HasPrefix(entry.Name(), ".jarops-") {
+			t.Fatalf("direct file save must not create backups or leftover temp entries: %s", entry.Name())
+		}
+	}
+	subEntries, _ := os.ReadDir(filepath.Join(distDir, "assets"))
+	for _, entry := range subEntries {
+		if strings.HasPrefix(entry.Name(), ".jarops-") {
+			t.Fatalf("leftover temp file after save: %s", entry.Name())
+		}
+	}
+
+	unauthGet := httptest.NewRecorder()
+	handler.ServeHTTP(unauthGet, httptest.NewRequest(http.MethodGet, "/api/services/app/frontend/files", nil))
+	if unauthGet.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated browse status = %d", unauthGet.Code)
+	}
+}
+
+func TestFrontendCustomFilesBrowseAndSave(t *testing.T) {
+	handler, _, cookie, _, _ := frontendTestHandler(t)
+	siteRoot := t.TempDir()
+	targetDir := filepath.Join(siteRoot, "dist")
+	os.MkdirAll(targetDir, 0o755)
+	os.WriteFile(filepath.Join(targetDir, "index.html"), []byte("<p>before</p>"), 0o644)
+
+	createRes := httptest.NewRecorder()
+	handler.ServeHTTP(createRes, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{"name": "自定义站", "dir": targetDir}))
+	var created frontendTargetSummary
+	json.Unmarshal(createRes.Body.Bytes(), &created)
+	endpoint := "/api/frontend/custom/" + created.CustomID + "/files?path=index.html"
+
+	getReq := httptest.NewRequest(http.MethodGet, endpoint, nil)
+	getReq.AddCookie(cookie)
+	getRes := httptest.NewRecorder()
+	handler.ServeHTTP(getRes, getReq)
+	var current frontendFileBrowseResponse
+	if err := json.Unmarshal(getRes.Body.Bytes(), &current); err != nil || !current.Preview {
+		t.Fatalf("custom read failed: code=%d err=%v", getRes.Code, err)
+	}
+
+	putReq := frontendJSONRequest(t, cookie, http.MethodPut, endpoint, map[string]string{"content": "<p>after</p>"})
+	putReq.Header.Set("If-Match", current.Version)
+	putRes := httptest.NewRecorder()
+	handler.ServeHTTP(putRes, putReq)
+	if putRes.Code != http.StatusOK {
+		t.Fatalf("custom save status = %d: %s", putRes.Code, putRes.Body.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(targetDir, "index.html")); string(got) != "<p>after</p>" {
+		t.Fatalf("custom file on disk = %q", got)
+	}
+	entries, _ := os.ReadDir(siteRoot)
+	if len(entries) != 1 || entries[0].Name() != "dist" {
+		t.Fatalf("custom file save must not create backups: %#v", entries)
 	}
 }

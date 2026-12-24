@@ -2,6 +2,7 @@ package web
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"jarops/internal/ops"
 
@@ -71,19 +73,20 @@ type frontendTargetInfo struct {
 }
 
 type frontendDeployResult struct {
-	Kind       string    `json:"kind"`
-	ServiceID  string    `json:"serviceId,omitempty"`
-	CustomID   string    `json:"customId,omitempty"`
-	Path       string    `json:"path"`
-	Dir        string    `json:"dir"`
-	Backup     string    `json:"backup,omitempty"`
-	Files      int       `json:"files"`
-	Size       int64     `json:"size"`
-	ZipSize    int64     `json:"zipSize"`
-	SHA256     string    `json:"sha256"`
-	DeployedAt time.Time `json:"deployedAt"`
-	Pruned     int       `json:"pruned"`
-	Warning    string    `json:"warning,omitempty"`
+	Kind         string    `json:"kind"`
+	ServiceID    string    `json:"serviceId,omitempty"`
+	CustomID     string    `json:"customId,omitempty"`
+	Path         string    `json:"path"`
+	Dir          string    `json:"dir"`
+	Backup       string    `json:"backup,omitempty"`
+	RestoredFrom string    `json:"restoredFrom,omitempty"`
+	Files        int       `json:"files"`
+	Size         int64     `json:"size"`
+	ZipSize      int64     `json:"zipSize"`
+	SHA256       string    `json:"sha256"`
+	DeployedAt   time.Time `json:"deployedAt"`
+	Pruned       int       `json:"pruned"`
+	Warning      string    `json:"warning,omitempty"`
 }
 
 // frontendDeployTarget 描述一次发布的落盘目标：内置应用固定为 <应用目录>/front/dist，
@@ -370,26 +373,9 @@ func (h *handler) installFrontend(w http.ResponseWriter, r *http.Request, target
 		return result, fmt.Errorf("无法设置新前端目录权限: %w", err)
 	}
 
-	targetExists, err := frontendDirExists(parentFD, base)
+	backupName, targetExists, err := commitFrontendDirSwap(parentFD, parentPath, base, staging)
 	if err != nil {
 		return result, err
-	}
-	backupName, err := chooseFrontendBackupName(parentFD, base)
-	if err != nil {
-		return result, err
-	}
-	if targetExists {
-		if err := unix.Renameat(parentFD, base, parentFD, backupName); err != nil {
-			return result, fmt.Errorf("无法备份当前前端目录: %w", err)
-		}
-	}
-	if err := unix.Renameat(parentFD, filepath.Base(staging), parentFD, base); err != nil {
-		if targetExists {
-			if rollbackErr := unix.Renameat(parentFD, backupName, parentFD, base); rollbackErr != nil {
-				return result, fmt.Errorf("无法替换前端目录（%v），且恢复旧版本失败（%v），请到服务器核对 %s", err, rollbackErr, parentPath)
-			}
-		}
-		return result, fmt.Errorf("无法替换前端目录: %w", err)
 	}
 	result.Kind = target.Kind
 	result.ServiceID = target.ServiceID
@@ -803,6 +789,290 @@ func normalizeFrontendTree(root string) error {
 	})
 }
 
+// commitFrontendDirSwap 把当前 base 目录改名为新备份，再把 staging 原子改名为 base；
+// 第二步失败时把旧目录改回原名，尽量保持现场不变。调用方负责 staging 权限与后续 Fsync/清理。
+func commitFrontendDirSwap(parentFD int, parentPath, base, staging string) (string, bool, error) {
+	targetExists, err := frontendDirExists(parentFD, base)
+	if err != nil {
+		return "", false, err
+	}
+	backupName, err := chooseFrontendBackupName(parentFD, base)
+	if err != nil {
+		return "", false, err
+	}
+	if targetExists {
+		if err := unix.Renameat(parentFD, base, parentFD, backupName); err != nil {
+			return "", false, fmt.Errorf("无法备份当前前端目录: %w", err)
+		}
+	}
+	if err := unix.Renameat(parentFD, filepath.Base(staging), parentFD, base); err != nil {
+		if targetExists {
+			if rollbackErr := unix.Renameat(parentFD, backupName, parentFD, base); rollbackErr != nil {
+				return "", false, fmt.Errorf("无法替换前端目录（%v），且恢复旧版本失败（%v），请到服务器核对 %s", err, rollbackErr, parentPath)
+			}
+		}
+		return "", false, fmt.Errorf("无法替换前端目录: %w", err)
+	}
+	return backupName, targetExists, nil
+}
+
+func (h *handler) restoreFrontend(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	service, ok := h.manager.Service(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "应用不存在")
+		return
+	}
+	if service.AppDir == "" {
+		writeError(w, http.StatusConflict, "仅内置管理的应用支持前端发布")
+		return
+	}
+	h.runFrontendRestore(w, r, frontendDeployTarget{
+		Kind:        "service",
+		ServiceID:   service.ID,
+		Name:        service.Name,
+		Dir:         serviceFrontendDir(service),
+		DisplayPath: frontendRelativeDist,
+		AppDir:      service.AppDir,
+	})
+}
+
+func (h *handler) restoreCustomFrontend(w http.ResponseWriter, r *http.Request) {
+	if h.repository == nil {
+		writeError(w, http.StatusInternalServerError, "前端地址存储不可用")
+		return
+	}
+	target, err := h.repository.FrontendTarget(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, ops.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "前端地址不存在")
+			return
+		}
+		log.Printf("read frontend target for restore: %v", err)
+		writeError(w, http.StatusInternalServerError, "读取前端地址失败")
+		return
+	}
+	h.runFrontendRestore(w, r, frontendDeployTarget{
+		Kind:        "custom",
+		CustomID:    target.ID,
+		Name:        target.Name,
+		Dir:         target.Dir,
+		DisplayPath: target.Dir,
+	})
+}
+
+func (h *handler) runFrontendRestore(w http.ResponseWriter, r *http.Request, target frontendDeployTarget) {
+	if !h.frontendMu.TryLock() {
+		writeError(w, http.StatusConflict, "已有前端发布任务正在进行，请稍后重试")
+		return
+	}
+	defer h.frontendMu.Unlock()
+	var body struct {
+		Backup string `json:"backup"`
+	}
+	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
+		writeError(w, http.StatusBadRequest, "无效请求，请指定要还原的历史版本目录名")
+		return
+	}
+	base := filepath.Base(target.Dir)
+	backupName := strings.TrimSpace(body.Backup)
+	if !isFrontendBackupName(base, backupName) {
+		writeError(w, http.StatusBadRequest, "备份目录名无效，请从历史版本列表中选择")
+		return
+	}
+	result, err := h.restoreFrontendBackup(r.Context(), target, backupName)
+	if err != nil {
+		failure := frontendFailure(err)
+		log.Printf("frontend restore target=%q from=%q status=%d error=%v", target.key(), backupName, failure.status, err)
+		writeError(w, failure.status, failure.message)
+		return
+	}
+	log.Printf("frontend restore target=%q from=%q backup=%q files=%d bytes=%d", target.key(), result.RestoredFrom, result.Backup, result.Files, result.Size)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *handler) restoreFrontendBackup(ctx context.Context, target frontendDeployTarget, sourceBackupName string) (frontendDeployResult, error) {
+	var result frontendDeployResult
+	parentPath := filepath.Dir(target.Dir)
+	base := filepath.Base(target.Dir)
+	var parent *os.File
+	var err error
+	if target.Kind == "service" {
+		parent, err = openOrCreateFrontendDir(target.AppDir)
+	} else {
+		parent, err = openFrontendParentDir(parentPath)
+	}
+	if err != nil {
+		return result, err
+	}
+	defer parent.Close()
+	parentFD := int(parent.Fd())
+	available, err := jarDiskBudget(parentFD)
+	if err != nil {
+		return result, err
+	}
+
+	// 直接从已打开的父目录 fd 以 O_NOFOLLOW 打开源备份，拒绝符号链接且不受路径改名影响。
+	srcFD, err := unix.Openat(parentFD, sourceBackupName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return result, frontendError{http.StatusNotFound, "所选历史版本目录不存在或已被清理，请刷新列表后重试"}
+		}
+		if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+			return result, frontendError{http.StatusConflict, "所选历史版本路径不是普通目录（可能是链接），无法还原"}
+		}
+		return result, fmt.Errorf("无法打开历史版本目录: %w", err)
+	}
+	sourceDir := os.NewFile(uintptr(srcFD), sourceBackupName)
+	defer sourceDir.Close()
+
+	var indexStat unix.Stat_t
+	if err := unix.Fstatat(int(sourceDir.Fd()), "index.html", &indexStat, unix.AT_SYMLINK_NOFOLLOW); err != nil || indexStat.Mode&unix.S_IFMT != unix.S_IFREG || indexStat.Nlink != 1 {
+		return result, frontendError{http.StatusBadRequest, "所选历史版本目录缺少有效的 index.html，不能作为前端版本还原"}
+	}
+
+	staging, err := os.MkdirTemp(parentPath, ".jarops-frontend-restore-")
+	if err != nil {
+		return result, fmt.Errorf("无法创建还原临时目录: %w", err)
+	}
+	defer os.RemoveAll(staging)
+	budget := frontendCopyBudget{available: available}
+	if err := copyFrontendTree(ctx, sourceDir, staging, &budget); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return result, frontendError{http.StatusBadRequest, "还原已取消，请重试"}
+		}
+		return result, err
+	}
+	if budget.files == 0 {
+		return result, frontendError{http.StatusBadRequest, "所选历史版本目录为空，不能还原"}
+	}
+	if err := normalizeFrontendTree(staging); err != nil {
+		return result, err
+	}
+	if err := os.Chmod(staging, 0o755); err != nil {
+		return result, fmt.Errorf("无法设置还原目录权限: %w", err)
+	}
+
+	// 复制全部完成后才替换线上目录；取消连接不影响后续原子提交。
+	newBackupName, targetExists, err := commitFrontendDirSwap(parentFD, parentPath, base, staging)
+	if err != nil {
+		return result, err
+	}
+	result.Kind = target.Kind
+	result.ServiceID = target.ServiceID
+	result.CustomID = target.CustomID
+	result.Path = target.DisplayPath
+	result.Dir = target.Dir
+	if targetExists {
+		result.Backup = newBackupName
+	}
+	result.RestoredFrom = sourceBackupName
+	result.Files = budget.files
+	result.Size = budget.bytes
+	result.DeployedAt = time.Now().UTC()
+	if err := unix.Fsync(parentFD); err != nil {
+		return result, frontendError{http.StatusInternalServerError, "历史版本已还原，但无法确认磁盘同步完成，请检查目录状态"}
+	}
+	if targetExists {
+		// protect 传源备份名：新备份本身按时间排序最新，两者都不会因超出 20 个而被清理。
+		pruned, pruneErr := pruneFrontendBackups(parentPath, base, maxFrontendBackups, sourceBackupName)
+		result.Pruned = pruned
+		if pruneErr != nil {
+			log.Printf("frontend restore prune target=%q dir=%q error=%v", target.key(), parentPath, pruneErr)
+			result.Warning = "历史版本已还原，但清理超出保留数量的历史版本失败，请到服务器核对目标目录。"
+		}
+	}
+	return result, nil
+}
+
+type frontendCopyBudget struct {
+	entries   int
+	files     int
+	bytes     int64
+	available int64
+}
+
+// copyFrontendTree 递归复制已打开的目录句柄内容：全程使用 fd 相对的 Fstatat/Openat + O_NOFOLLOW，
+// 不跟随符号链接、硬链接或特殊文件，并执行条目数、总大小与磁盘空间预算检查。
+func copyFrontendTree(ctx context.Context, src *os.File, dstPath string, budget *frontendCopyBudget) error {
+	entries, err := src.ReadDir(-1)
+	if err != nil {
+		return fmt.Errorf("读取历史版本目录失败: %w", err)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := entry.Name()
+		if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || strings.ContainsRune(name, 0) {
+			return frontendError{http.StatusBadRequest, "历史版本目录包含非法文件名，无法还原"}
+		}
+		budget.entries++
+		if budget.entries > maxFrontendZipEntries {
+			return frontendError{http.StatusRequestEntityTooLarge, fmt.Sprintf("历史版本文件数量超过还原上限（%d 个）", maxFrontendZipEntries)}
+		}
+		var stat unix.Stat_t
+		if err := unix.Fstatat(int(src.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return fmt.Errorf("检查历史版本文件失败: %w", err)
+		}
+		switch stat.Mode & unix.S_IFMT {
+		case unix.S_IFDIR:
+			subDst := filepath.Join(dstPath, name)
+			if err := os.Mkdir(subDst, 0o755); err != nil {
+				return fmt.Errorf("创建还原子目录失败: %w", err)
+			}
+			subFD, err := unix.Openat(int(src.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return fmt.Errorf("打开历史版本子目录失败: %w", err)
+			}
+			subFile := os.NewFile(uintptr(subFD), name)
+			subErr := copyFrontendTree(ctx, subFile, subDst, budget)
+			subFile.Close()
+			if subErr != nil {
+				return subErr
+			}
+		case unix.S_IFREG:
+			if stat.Nlink != 1 || stat.Size < 0 {
+				return frontendError{http.StatusConflict, "历史版本文件链接数异常，无法还原：" + name}
+			}
+			if uint64(stat.Size) > uint64(maxFrontendSingleFileBytes) || budget.bytes > maxFrontendExpandedBytes-stat.Size {
+				return frontendError{http.StatusRequestEntityTooLarge, "历史版本内容超过还原大小上限"}
+			}
+			budget.bytes += stat.Size
+			if budget.bytes > budget.available {
+				return errJarDiskSpace
+			}
+			budget.files++
+			inFD, err := unix.Openat(int(src.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return fmt.Errorf("打开历史版本文件失败: %w", err)
+			}
+			in := os.NewFile(uintptr(inFD), name)
+			out, err := os.OpenFile(filepath.Join(dstPath, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			if err != nil {
+				in.Close()
+				return fmt.Errorf("写入还原临时文件失败: %w", err)
+			}
+			written, copyErr := io.Copy(out, io.LimitReader(jarContextReader{ctx, in}, stat.Size+1))
+			in.Close()
+			closeErr := out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return fmt.Errorf("保存还原临时文件失败: %w", closeErr)
+			}
+			if written != stat.Size {
+				return frontendError{http.StatusConflict, "历史版本文件在还原过程中发生变化，请重试：" + name}
+			}
+		default:
+			return frontendError{http.StatusConflict, "历史版本目录包含链接或特殊文件，无法还原：" + name}
+		}
+	}
+	return nil
+}
+
 func frontendFailure(err error) frontendError {
 	var failure frontendError
 	switch {
@@ -819,4 +1089,267 @@ func frontendFailure(err error) frontendError {
 	default:
 		return frontendError{http.StatusInternalServerError, err.Error()}
 	}
+}
+
+const maxFrontendEditFileBytes = 2 << 20
+
+func (h *handler) resolveFrontendFileTarget(w http.ResponseWriter, r *http.Request, kind string) (frontendDeployTarget, bool) {
+	id := r.PathValue("id")
+	if kind == "custom" {
+		if h.repository == nil {
+			writeError(w, http.StatusInternalServerError, "前端地址存储不可用")
+			return frontendDeployTarget{}, false
+		}
+		target, err := h.repository.FrontendTarget(id)
+		if err != nil {
+			if errors.Is(err, ops.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "前端地址不存在")
+			} else {
+				log.Printf("read frontend target for files: %v", err)
+				writeError(w, http.StatusInternalServerError, "读取前端地址失败")
+			}
+			return frontendDeployTarget{}, false
+		}
+		return frontendDeployTarget{Kind: "custom", CustomID: target.ID, Name: target.Name, Dir: target.Dir, DisplayPath: target.Dir}, true
+	}
+	service, ok := h.manager.Service(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "应用不存在")
+		return frontendDeployTarget{}, false
+	}
+	if service.AppDir == "" {
+		writeError(w, http.StatusConflict, "仅内置管理的应用支持前端发布")
+		return frontendDeployTarget{}, false
+	}
+	return frontendDeployTarget{
+		Kind: "service", ServiceID: service.ID, Name: service.Name,
+		Dir: serviceFrontendDir(service), DisplayPath: frontendRelativeDist, AppDir: service.AppDir,
+	}, true
+}
+
+func (h *handler) browseServiceFrontendFiles(w http.ResponseWriter, r *http.Request) {
+	target, ok := h.resolveFrontendFileTarget(w, r, "service")
+	if ok {
+		browseFrontendFiles(w, r, target)
+	}
+}
+
+func (h *handler) browseCustomFrontendFiles(w http.ResponseWriter, r *http.Request) {
+	target, ok := h.resolveFrontendFileTarget(w, r, "custom")
+	if ok {
+		browseFrontendFiles(w, r, target)
+	}
+}
+
+func (h *handler) saveServiceFrontendFiles(w http.ResponseWriter, r *http.Request) {
+	target, ok := h.resolveFrontendFileTarget(w, r, "service")
+	if ok {
+		h.saveFrontendFile(w, r, target)
+	}
+}
+
+func (h *handler) saveCustomFrontendFiles(w http.ResponseWriter, r *http.Request) {
+	target, ok := h.resolveFrontendFileTarget(w, r, "custom")
+	if ok {
+		h.saveFrontendFile(w, r, target)
+	}
+}
+
+// browseFrontendFiles 仅在目标前端目录内读取目录或文本文件（openAppFile 逐段 O_NOFOLLOW 防软链接逃逸）。
+func browseFrontendFiles(w http.ResponseWriter, r *http.Request, target frontendDeployTarget) {
+	root := target.Dir
+	relative := r.URL.Query().Get("path")
+	file, stat, err := openAppFile(root, relative)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+			writeError(w, http.StatusNotFound, "目录或文件不存在（前端目录可能尚未发布）")
+		} else {
+			writeError(w, http.StatusBadRequest, "无法访问该路径（不能越出发布目录，也不能是符号链接）")
+		}
+		return
+	}
+	defer file.Close()
+	if stat.Mode&unix.S_IFMT == unix.S_IFDIR {
+		entries, err := file.ReadDir(-1)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "无法读取目录")
+			return
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].IsDir() != entries[j].IsDir() {
+				return entries[i].IsDir()
+			}
+			return entries[i].Name() < entries[j].Name()
+		})
+		type entry struct {
+			Name      string `json:"name"`
+			Directory bool   `json:"directory"`
+			Size      int64  `json:"size"`
+			Modified  string `json:"modified"`
+			Available bool   `json:"available"`
+		}
+		result := make([]entry, 0, len(entries))
+		for _, item := range entries {
+			childRel := filepath.ToSlash(filepath.Join(relative, item.Name()))
+			child, _, openErr := openAppFile(root, childRel)
+			if openErr != nil {
+				result = append(result, entry{Name: item.Name(), Directory: item.IsDir(), Available: false})
+				continue
+			}
+			info, statErr := child.Stat()
+			child.Close()
+			if statErr != nil {
+				continue
+			}
+			result = append(result, entry{Name: item.Name(), Directory: info.IsDir(), Size: info.Size(), Modified: info.ModTime().UTC().Format("2006-01-02T15:04:05Z"), Available: true})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"type": "directory", "entries": result})
+		return
+	}
+	info, err := file.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法读取文件信息")
+		return
+	}
+	modified := info.ModTime().UTC().Format("2006-01-02T15:04:05Z")
+	if stat.Size > maxFrontendEditFileBytes {
+		writeJSON(w, http.StatusOK, map[string]any{"type": "file", "size": stat.Size, "modified": modified, "preview": false})
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxFrontendEditFileBytes+1))
+	if err != nil || len(data) > maxFrontendEditFileBytes || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"type": "file", "size": stat.Size, "modified": modified, "preview": false})
+		return
+	}
+	digest := sha256.Sum256(data)
+	writeJSON(w, http.StatusOK, map[string]any{"type": "file", "size": stat.Size, "modified": modified, "preview": true, "content": string(data), "version": hex.EncodeToString(digest[:])})
+}
+
+// saveFrontendFile 直接原子覆盖已有文本文件（按需求不生成历史备份），用 If-Match 防止覆盖外部修改。
+func (h *handler) saveFrontendFile(w http.ResponseWriter, r *http.Request, target frontendDeployTarget) {
+	if !h.frontendMu.TryLock() {
+		writeError(w, http.StatusConflict, "已有前端发布或还原任务正在进行，请稍后重试")
+		return
+	}
+	defer h.frontendMu.Unlock()
+	relative := r.URL.Query().Get("path")
+	if relative == "" || relative == "." || validateAppPath(relative) != nil {
+		writeError(w, http.StatusBadRequest, "文件路径无效")
+		return
+	}
+	expectedVersion := r.Header.Get("If-Match")
+	if expectedVersion == "" {
+		writeError(w, http.StatusPreconditionRequired, "缺少文件版本信息，请重新打开文件后再保存")
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := decodeJSONWithLimit(w, r, &body, 8*maxFrontendEditFileBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "无效请求")
+		return
+	}
+	data := []byte(body.Content)
+	if len(data) > maxFrontendEditFileBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "文件超过 2 MiB，不支持在线修改")
+		return
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		writeError(w, http.StatusBadRequest, "只能保存 UTF-8 文本文件")
+		return
+	}
+
+	root := target.Dir
+	parentRel := filepath.ToSlash(filepath.Dir(relative))
+	fileName := filepath.Base(relative)
+	parentDir, _, err := openAppDir(root, parentRel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+			writeError(w, http.StatusNotFound, "目标文件不存在或已被替换")
+		} else {
+			writeError(w, http.StatusBadRequest, "目标文件路径不可访问")
+		}
+		return
+	}
+	defer parentDir.Close()
+	parentFD := int(parentDir.Fd())
+
+	fd, err := unix.Openat(parentFD, fileName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			writeError(w, http.StatusNotFound, "文件不存在，无法保存")
+		} else {
+			writeError(w, http.StatusBadRequest, "无法打开目标文件（不能是符号链接）")
+		}
+		return
+	}
+	existing := os.NewFile(uintptr(fd), fileName)
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Nlink != 1 || stat.Size > maxFrontendEditFileBytes {
+		existing.Close()
+		writeError(w, http.StatusBadRequest, "只能修改 2 MiB 以内的普通文本文件")
+		return
+	}
+	original, err := io.ReadAll(io.LimitReader(existing, maxFrontendEditFileBytes+1))
+	existing.Close()
+	if err != nil || len(original) > maxFrontendEditFileBytes {
+		writeError(w, http.StatusInternalServerError, "无法读取原文件内容")
+		return
+	}
+	sum := sha256.Sum256(original)
+	if hex.EncodeToString(sum[:]) != expectedVersion {
+		writeError(w, http.StatusPreconditionFailed, "文件已在服务器上发生变化，请重新加载后再保存")
+		return
+	}
+
+	temp, err := openJarTemp(parentFD)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法创建临时文件，请检查目录写权限")
+		return
+	}
+	tempName := filepath.Base(temp.Name())
+	defer unix.Unlinkat(parentFD, tempName, 0)
+	// 继承原文件的属主与权限，避免 nginx 因权限变化读不到新文件。
+	uid := int(stat.Uid)
+	gid := int(stat.Gid)
+	mode := uint32(stat.Mode & 0o7777)
+
+	if err = unix.Fchown(int(temp.Fd()), uid, gid); err == nil {
+		err = unix.Fchmod(int(temp.Fd()), mode)
+	}
+	if err == nil {
+		_, err = temp.Write(data)
+	}
+	if err == nil {
+		err = temp.Sync()
+	}
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = unix.Renameat(parentFD, tempName, parentFD, fileName)
+	}
+	if err == nil {
+		err = unix.Fsync(parentFD)
+	}
+	if err != nil {
+		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
+			writeError(w, http.StatusForbidden, "没有写入权限，请检查面板运行账号对该目录的写权限")
+		} else {
+			writeError(w, http.StatusInternalServerError, "保存文件失败，请检查磁盘空间与目录权限")
+		}
+		return
+	}
+	newSum := sha256.Sum256(data)
+	modified := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	if latest, _, openErr := openAppFile(root, relative); openErr == nil {
+		if latestInfo, statErr := latest.Stat(); statErr == nil {
+			modified = latestInfo.ModTime().UTC().Format("2006-01-02T15:04:05Z")
+		}
+		latest.Close()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"type": "file", "size": len(data), "modified": modified,
+		"preview": true, "content": body.Content, "version": hex.EncodeToString(newSum[:]),
+	})
 }

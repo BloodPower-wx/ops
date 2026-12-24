@@ -32,7 +32,7 @@ import TableHead from './components/ui/TableHead.vue'
 import TableHeader from './components/ui/TableHeader.vue'
 import TableRow from './components/ui/TableRow.vue'
 import { buttonVariants } from './components/ui/buttonVariants'
-import { accessUrlLabel, actionLabel, activityJobPath, canDeleteService, canRunAction, cleanAccessUrl, formatJobTime, formatStatus, hasAuthenticatedSession, isTerminalJobState, serviceRegistrationPayload, serviceUpdatePayload } from './domain.js'
+import { accessUrlLabel, actionLabel, activityJobPath, canDeleteService, canRunAction, cleanAccessUrl, formatBytes, formatJobTime, formatStatus, hasAuthenticatedSession, isTerminalJobState, serviceRegistrationPayload, serviceUpdatePayload } from './domain.js'
 
 const authenticated = ref(false)
 const checkingSession = ref(true)
@@ -45,6 +45,7 @@ const loadingGroups = ref(false)
 const pageError = ref('')
 const pageNotice = ref('')
 const lastUpdated = ref(null)
+const systemMetrics = ref(null)
 const pendingAction = ref(null)
 const submittingAction = ref(false)
 const formDialog = ref(null)
@@ -109,6 +110,29 @@ const appsHeaderSummary = computed(() => {
   if (!groups.value.length) return '创建业务组并登记应用后，可在这里查看状态和执行操作。'
   return `${groups.value.length} 个业务组 · ${services.value.length} 个应用 · ${runningCount.value} 个运行中`
 })
+const systemMemory = computed(() => {
+  const memory = systemMetrics.value?.memory
+  return memory && memory.totalBytes > 0 ? memory : null
+})
+const systemDisks = computed(() => (Array.isArray(systemMetrics.value?.disks) ? systemMetrics.value.disks : []).filter(disk => disk?.totalBytes > 0))
+const primaryDisk = computed(() => systemDisks.value.reduce((worst, disk) => (!worst || disk.percent > worst.percent ? disk : worst), null))
+const systemMetricsTitle = computed(() => {
+  const lines = []
+  const memory = systemMemory.value
+  if (memory) {
+    lines.push(`服务器内存：已用 ${formatBytes(memory.usedBytes)} / 共 ${formatBytes(memory.totalBytes)}（${Math.round(memory.percent)}%）`, `可用 ${formatBytes(memory.availableBytes)}`)
+    if (memory.swapTotalBytes > 0) lines.push(`交换分区：已用 ${formatBytes(memory.swapUsedBytes)} / 共 ${formatBytes(memory.swapTotalBytes)}`)
+  }
+  for (const disk of systemDisks.value) {
+    lines.push(`磁盘 ${disk.path}：已用 ${formatBytes(disk.usedBytes)} / 共 ${formatBytes(disk.totalBytes)}（${Math.round(disk.percent)}%），可用 ${formatBytes(disk.freeBytes)}`)
+  }
+  return lines.join('\n')
+})
+function resourceTone(percent) {
+  if (percent >= 90) return 'is-danger'
+  if (percent >= 85) return 'is-warn'
+  return ''
+}
 const overviewStats = computed(() => {
   const list = scopedServices.value
   const count = state => list.filter(service => serviceState(service) === state).length
@@ -220,7 +244,7 @@ function canLeavePage() {
     return window.confirm(dirty ? warning + ' 当前页面的修改也会丢失。' : warning)
   }
   if (frontendUploading.value) {
-    return window.confirm('前端 ZIP 发布仍在进行，确定离开？若文件已传完，服务端可能仍会完成替换，请稍后核对发布目录。')
+    return window.confirm('前端 ZIP 发布或历史版本还原仍在进行，确定离开？若已开始替换目录，服务端可能仍会完成操作，请稍后核对发布目录与历史版本。')
   }
   return !dirty || window.confirm('当前页面有未保存的修改，放弃修改？')
 }
@@ -259,6 +283,7 @@ function clearSession() {
   settingsSaving.value = false
   fileDirty.value = false
   groups.value = []
+  systemMetrics.value = null
   fileUploading.value = false
   frontendUploading.value = false
   lastGroupResult = ++groupRequestId
@@ -316,6 +341,7 @@ async function refreshGroups({ quiet = false } = {}) {
     if (requestId < lastGroupResult) return
     lastGroupResult = requestId
     groups.value = Array.isArray(data?.groups) ? data.groups : []
+    systemMetrics.value = data?.system && typeof data.system === 'object' ? data.system : null
     if (groupFilter.value && !selectedGroup.value) selectGroup('')
     lastUpdated.value = new Date()
     pageError.value = ''
@@ -1090,6 +1116,10 @@ onBeforeUnmount(() => {
           </div>
           <div class="sync-controls">
             <template v-if="currentPage !== 'tcp-monitors' && currentPage !== 'frontend'">
+            <div v-if="currentPage === 'apps' && systemMemory" class="sys-metrics" role="status" aria-label="服务器资源" :title="systemMetricsTitle">
+              <span class="sys-metric" :class="resourceTone(systemMemory.percent)">内存 <b>{{ formatBytes(systemMemory.usedBytes) }}</b><small>/ {{ formatBytes(systemMemory.totalBytes) }}</small></span>
+              <span v-if="primaryDisk" class="sys-metric" :class="resourceTone(primaryDisk.percent)">磁盘 <b>{{ Math.round(primaryDisk.percent) }}%</b><small>{{ formatBytes(primaryDisk.usedBytes) }} / {{ formatBytes(primaryDisk.totalBytes) }}</small></span>
+            </div>
             <span v-if="currentPage !== 'activity'" class="sync-label" :class="{ 'sync-error': pageError, 'sync-pending': !lastUpdated }">
               <i></i>{{ pageError ? '同步失败' : lastUpdated ? '同步于 ' + formatTime(lastUpdated) : '等待同步' }}
             </span>
@@ -1190,7 +1220,7 @@ onBeforeUnmount(() => {
                     <TableHead scope="col">应用</TableHead>
                     <TableHead scope="col">应用 ID</TableHead>
                     <TableHead scope="col">运行状态</TableHead>
-                    <TableHead scope="col">PID</TableHead>
+                    <TableHead scope="col">PID / 内存</TableHead>
                     <TableHead scope="col">端口</TableHead>
                     <TableHead scope="col">访问地址</TableHead>
                     <TableHead scope="col" class="action-column">操作</TableHead>
@@ -1246,6 +1276,7 @@ onBeforeUnmount(() => {
                     <TableCell class="pid-cell">
                       <span v-if="service.pid" class="pid-label" :title="'进程号 ' + service.pid">{{ service.pid }}</span>
                       <span v-else class="cell-empty">—</span>
+                      <small v-if="service.pid && service.memoryBytes" class="app-memory" :title="'进程常驻内存 ' + formatBytes(service.memoryBytes)">内存 {{ formatBytes(service.memoryBytes) }}</small>
                     </TableCell>
                     <TableCell class="port-cell">
                       <span v-if="service.port" class="port-label" :title="'监听端口 ' + service.port">{{ service.port }}</span>

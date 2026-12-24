@@ -458,7 +458,7 @@ test('frontend zip upload blocks route leave unless confirmed and resets on sess
   app.frontendUploading.value = true
   assert.equal(app.navigate('/logs'), false)
   assert.equal(app.routePath.value, '/')
-  assert.match(prompts[0], /前端 ZIP 发布仍在进行/)
+  assert.match(prompts[0], /前端 ZIP 发布或历史版本还原仍在进行/)
 
   allow = true
   assert.equal(app.navigate('/logs'), true)

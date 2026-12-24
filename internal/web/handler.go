@@ -110,6 +110,12 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	mux.Handle("POST /api/frontend/custom/{id}/deploy", h.requireSession(http.HandlerFunc(h.deployCustomFrontend)))
 	mux.Handle("GET /api/services/{id}/frontend", h.requireSession(http.HandlerFunc(h.frontendInfo)))
 	mux.Handle("POST /api/services/{id}/frontend", h.requireSession(http.HandlerFunc(h.deployFrontend)))
+	mux.Handle("POST /api/services/{id}/frontend/restore", h.requireSession(http.HandlerFunc(h.restoreFrontend)))
+	mux.Handle("POST /api/frontend/custom/{id}/restore", h.requireSession(http.HandlerFunc(h.restoreCustomFrontend)))
+	mux.Handle("GET /api/services/{id}/frontend/files", h.requireSession(http.HandlerFunc(h.browseServiceFrontendFiles)))
+	mux.Handle("PUT /api/services/{id}/frontend/files", h.requireSession(http.HandlerFunc(h.saveServiceFrontendFiles)))
+	mux.Handle("GET /api/frontend/custom/{id}/files", h.requireSession(http.HandlerFunc(h.browseCustomFrontendFiles)))
+	mux.Handle("PUT /api/frontend/custom/{id}/files", h.requireSession(http.HandlerFunc(h.saveCustomFrontendFiles)))
 	if monitor != nil {
 		registerTCPMonitorRoutes(mux, h.requireSession, monitor)
 	}
@@ -184,6 +190,7 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 		AppDir         string `json:"appDir"`
 		ConfiguredPort string `json:"configuredPort,omitempty"`
 		AccessURL      string `json:"accessUrl,omitempty"`
+		MemoryBytes    int64  `json:"memoryBytes,omitempty"`
 		ops.ServiceStatus
 		ops.LogSettings
 	}
@@ -194,8 +201,12 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 		Services  []serviceView `json:"services"`
 	}
 	result := struct {
-		Groups []groupView `json:"groups"`
+		Groups []groupView       `json:"groups"`
+		System ops.SystemMetrics `json:"system"`
 	}{Groups: make([]groupView, 0)}
+	// "/" covers the panel and its apps; the database directory is added when it
+	// lives on a different mount so log-heavy data disks show up as well.
+	result.System = ops.ReadSystemMetrics("/", filepath.Dir(h.config.Server.DBPath))
 	groups := h.manager.Groups()
 	var services []ops.Service
 	groupEnd := make([]int, len(groups))
@@ -218,10 +229,12 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 				mode, directory = "script", filepath.Dir(service.Script)
 			}
 			status := statuses[groupStart+index]
+			var memoryBytes int64
 			if status.Status == "running" && status.PID != nil && *status.PID > 0 {
 				if ports := ops.ListeningPorts(*status.PID); len(ports) > 0 {
 					status.Port = strings.Join(ports, ", ")
 				}
+				memoryBytes = ops.ProcessRSSBytes(*status.PID)
 			}
 			if status.Port == "" {
 				status.Port = service.Port
@@ -229,6 +242,7 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 			view.Services = append(view.Services, serviceView{
 				ID: service.ID, Name: service.Name, ServiceStatus: status,
 				ManagementMode: mode, AppDir: directory, ConfiguredPort: service.Port, AccessURL: service.AccessURL,
+				MemoryBytes: memoryBytes,
 				LogSettings: ops.LogSettings{Log: service.Log, RotationMarker: service.RotationMarker},
 			})
 		}
