@@ -153,6 +153,7 @@ export function parseOutline(text) {
         if (top.type === 'server') {
           if (name === 'listen' && args[0]) top.listens.push(args[0].replace(/;$/, ''))
           if (name === 'server_name') top.serverNames.push(...args)
+          if (!top.target && SERVER_TARGET_DIRECTIVES.has(name) && args.length) top.target = args.join(' ')
         } else if (top.type === 'location' && !top.target && SERVER_TARGET_DIRECTIVES.has(name) && args.length) {
           top.target = args.join(' ')
         } else if (top.type === 'upstream' && name === 'server' && args[0] && !top.target) {
@@ -190,11 +191,19 @@ export function parseOutline(text) {
   }
   for (const item of items) {
     if (item.type === 'server') {
-      const name = item.serverNames.find(value => value && !value.startsWith('_')) || item.serverNames[0] || ''
-      const extra = item.serverNames.length > 1 ? `共 ${item.serverNames.length} 个域名` : ''
-      item.label = `server ${name || '未命名站点'}`
+      const realNames = item.serverNames.filter(value => value && value !== '_' && !value.startsWith('~'))
       const listens = item.listens.filter(Boolean)
-      item.detail = [listens.length ? `监听 ${listens.join(', ')}` : '', extra].filter(Boolean).join(' · ')
+      if (realNames.length) {
+        const extra = realNames.length > 1 ? `共 ${item.serverNames.length} 个域名` : ''
+        item.label = truncate(`server ${realNames[0]}`, 52)
+        item.detail = [listens.length ? `监听 ${listens.join(', ')}` : '', extra, item.target ? truncate(item.target, 36) : ''].filter(Boolean).join(' · ')
+      } else {
+        // 未写 server_name 的端口型站点不再统一叫「未命名站点」，直接以端口作主标签；
+        // 副标题优先展示 server 自身的 root/proxy_pass，没有则取第一个直接子 location 的目录/后端，方便区分不同业务目录。
+        const childTarget = item.target || (items.find(child => child.type === 'location' && child.depth === item.depth + 1 && child.line >= item.line && child.endLine <= item.endLine && child.target)?.target || '')
+        item.label = listens.length ? truncate(`server 端口 ${listens.join(' / ')}`, 52) : 'server（未指定端口）'
+        item.detail = childTarget ? truncate(childTarget, 48) : (listens.length ? `监听 ${listens.join(', ')}` : '')
+      }
     } else if (item.type === 'location') {
       item.label = truncate(`location ${item.args}`.trim(), 48)
       item.detail = item.target ? truncate(item.target, 42) : ''

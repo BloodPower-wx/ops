@@ -115,9 +115,33 @@ test('breadcrumbAt returns the block chain for the cursor line', () => {
 `
   const outline = parseOutline(config)
   assert.deepEqual(breadcrumbAt(outline, 1), ['http'])
-  assert.deepEqual(breadcrumbAt(outline, 4), ['http', 'server 未命名站点', 'location /api'])
-  assert.deepEqual(breadcrumbAt(outline, 5), ['http', 'server 未命名站点', 'location /api'])
+  assert.deepEqual(breadcrumbAt(outline, 4), ['http', 'server 端口 80', 'location /api'])
+  assert.deepEqual(breadcrumbAt(outline, 5), ['http', 'server 端口 80', 'location /api'])
   assert.deepEqual(breadcrumbAt(outline, 99), [])
+})
+
+test('parseOutline labels unnamed port-based servers by listen port with root directory summary', () => {
+  const config = `http {
+    server {
+        listen 7000;
+        location / { root /home/kxzt/dsjszyy-a; }
+    }
+    server {
+        listen 7001;
+        location / { root /home/kxzt/dsjszyy-b; }
+    }
+    server {
+        listen 11001;
+        proxy_pass http://127.0.0.1:18080;
+    }
+}
+`
+  const servers = parseOutline(config).filter(item => item.type === 'server')
+  assert.deepEqual(servers.map(s => [s.label, s.detail]), [
+    ['server 端口 7000', '/home/kxzt/dsjszyy-a'],
+    ['server 端口 7001', '/home/kxzt/dsjszyy-b'],
+    ['server 端口 11001', 'http://127.0.0.1:18080'],
+  ])
 })
 
 test('buildServerBlock generates reverse proxy and static server blocks', () => {
