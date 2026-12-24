@@ -361,7 +361,8 @@ tbody + tbody .group-row th { border-top: 1px solid var(--line); }
 .launch-command dd { margin: 0; overflow-wrap: anywhere; }
 .launch-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
 .launch-col-name { width: 34%; }
-.launch-col-source, .launch-col-actions { width: 82px; }
+.launch-col-source { width: 82px; }
+.launch-col-actions { width: 150px; }
 .launch-table th, .launch-table td { padding: 8px; text-align: left; }
 .launch-table thead { color: var(--secondary); background: var(--soft); }
 .launch-table thead th { font-weight: 600; }

@@ -21,7 +21,7 @@ function uploadDialog({ metadata, confirm = () => true } = {}) {
     append(name, file) { Object.assign(this, { name, file }) }
   }
   const setup = read('JarUploadDialog.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
-  const dialog = runInNewContext(`${setup}\n;({ chooseFile, targetPath, startUpload, progress, progressText, error, result, requestClose, restartNow })`, {
+  const dialog = runInNewContext(`${setup}\n;({ chooseFile, dragging, onDragOver, onDragLeave, onDrop, targetPath, startUpload, progress, progressText, error, result, requestClose, restartNow })`, {
     computed, ref, shallowRef,
     defineProps: () => ({
       service: { id: 'app' }, request: async () => {
@@ -181,6 +181,38 @@ test('a committed upload retains its job link and warning without offering an un
   await dialog.restartNow()
   assert.equal(restartCount(), 0)
   assert.match(read('JarUploadDialog.vue'), /activityJobPath\(result.jobId\)/)
+})
+
+test('supports dropping a single JAR file and rejects invalid drops', async () => {
+  const { dialog, requests, loaded } = uploadDialog({ metadata: { path: 'lib/app.jar', size: 1 } })
+  await loaded
+  const jar = { name: 'dropped.jar', size: 4096 }
+  const preventDefault = () => {}
+  dialog.onDragOver({ preventDefault })
+  assert.equal(dialog.dragging.value, true)
+  dialog.onDragLeave({ relatedTarget: {} })
+  assert.equal(dialog.dragging.value, false)
+
+  dialog.onDrop({ preventDefault, dataTransfer: { files: [jar, { name: 'extra.jar', size: 1 }] } })
+  assert.match(dialog.error.value, /一次只能上传一个/)
+  dialog.onDrop({ preventDefault, dataTransfer: { files: [{ name: 'notes.txt', size: 1 }] } })
+  assert.match(dialog.error.value, /\.jar/)
+
+  dialog.onDragOver({ preventDefault })
+  dialog.onDrop({ preventDefault, dataTransfer: { files: [jar] } })
+  assert.equal(dialog.dragging.value, false)
+  assert.equal(dialog.error.value, '')
+  dialog.startUpload()
+  assert.equal(requests[0].url, '/api/services/app/jar?path=lib%2Fapp.jar')
+  assert.equal(requests[0].body.file.name, 'dropped.jar')
+})
+
+test('drag and drop markup highlights the dropzone and keeps the file input accessible', () => {
+  const source = read('JarUploadDialog.vue')
+  assert.match(source, /@dragenter\.prevent="onDragOver" @dragover\.prevent="onDragOver" @dragleave\.prevent="onDragLeave" @drop\.prevent="onDrop"/)
+  assert.match(source, /class="frontend-dropzone jar-dropzone"/)
+  assert.match(source, /点击选择，或将 JAR 文件拖到此处/)
+  assert.match(source, /松开即可选择该 JAR 文件/)
 })
 
 test('closing during upload requires confirmation and aborts after approval', async () => {

@@ -169,11 +169,11 @@ const activeJobCount = computed(() => jobs.value.filter((job) => !isTerminal(job
 const serviceNames = computed(() => new Map(services.value.map((service) => [service.id, service.name])))
 const workspaceLinks = [
   { page: 'apps', path: '/', label: '应用管理', icon: 'grid' },
+  { page: 'frontend', path: '/frontend', label: '前端发布', icon: 'upload' },
   { page: 'logs', path: '/logs', label: '日志中心', icon: 'terminal' },
   { page: 'tcp-monitors', path: '/tcp-monitors', label: '中间件监测', icon: 'server' },
-  { page: 'activity', path: '/activity', label: '操作记录', icon: 'activity' },
-  { page: 'frontend', path: '/frontend', label: '前端发布', icon: 'upload' },
   { page: 'nginx', path: '/nginx', label: 'Nginx 配置', icon: 'globe' },
+  { page: 'activity', path: '/activity', label: '操作记录', icon: 'activity' },
 ]
 const serviceActions = [
   { id: 'start', label: '启动', icon: 'play' },

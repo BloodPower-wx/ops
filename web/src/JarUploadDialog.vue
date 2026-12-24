@@ -16,6 +16,8 @@ const current = ref(null)
 const loading = ref(true)
 const metadataError = ref('')
 const file = shallowRef(null)
+const fileInput = ref(null)
+const dragging = ref(false)
 const targetPath = ref('')
 const result = ref(null)
 const error = ref('')
@@ -32,7 +34,14 @@ function formatBytes(value) {
   return `${value.toLocaleString('zh-CN')} 字节`
 }
 
+// Prevent the browser from opening a JAR dropped outside the dialog while it is open.
+function preventFileDrop(event) {
+  if (Array.from(event?.dataTransfer?.types ?? []).includes('Files')) event.preventDefault()
+}
+
 onMounted(async () => {
+  window.addEventListener?.('dragover', preventFileDrop)
+  window.addEventListener?.('drop', preventFileDrop)
   try {
     current.value = await props.request(endpoint.value)
     targetPath.value = current.value.path ?? ''
@@ -44,13 +53,47 @@ onMounted(async () => {
   }
 })
 
-function chooseFile(event) {
-  file.value = event.target.files[0] ?? null
+function applyFile(selected) {
+  if (!selected) return
+  file.value = selected
   error.value = ''
   if (!targetPath.value || targetPath.value === defaultPath) {
-    defaultPath = current.value?.path ?? file.value?.name ?? ''
+    defaultPath = current.value?.path ?? selected.name ?? ''
     targetPath.value = defaultPath
   }
+}
+
+function chooseFile(event) {
+  applyFile(event.target.files?.[0] ?? null)
+}
+
+function onDragOver(event) {
+  if (loading.value || uploading.value || restarting.value || props.serviceBusy || result.value) return
+  event?.preventDefault?.()
+  dragging.value = true
+}
+
+function onDragLeave(event) {
+  if (event?.relatedTarget && event.currentTarget?.contains?.(event.relatedTarget)) return
+  dragging.value = false
+}
+
+function onDrop(event) {
+  event?.preventDefault?.()
+  dragging.value = false
+  if (loading.value || uploading.value || restarting.value || props.serviceBusy || result.value) return
+  const dropped = Array.from(event?.dataTransfer?.files ?? [])
+  if (!dropped.length) return
+  if (dropped.length !== 1) {
+    error.value = '一次只能上传一个 JAR 文件，请只拖入一个文件。'
+    return
+  }
+  if (!/\.jar$/i.test(dropped[0].name)) {
+    error.value = '请选择 .jar 文件。'
+    return
+  }
+  if (fileInput.value) fileInput.value.value = ''
+  applyFile(dropped[0])
 }
 
 function setUploading(value) {
@@ -138,13 +181,16 @@ async function restartNow() {
 
 onBeforeUnmount(() => {
   unmounted = true
+  window.removeEventListener?.('dragover', preventFileDrop)
+  window.removeEventListener?.('drop', preventFileDrop)
   pending?.abort()
 })
 </script>
 
 <template>
   <OpsDialog labelledby="jar-upload-title" :busy="restarting" @close="requestClose">
-    <section class="modal-section jar-upload">
+    <section class="modal-section jar-upload" :class="{ 'is-dragging': dragging }"
+      @dragenter.prevent="onDragOver" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
       <div class="modal-heading">
         <h2 id="jar-upload-title">{{ result ? 'JAR 上传完成' : '上传 JAR' }}</h2>
         <button type="button" class="icon-button" aria-label="关闭上传对话框" :disabled="restarting" @click="requestClose">
@@ -183,8 +229,11 @@ onBeforeUnmount(() => {
         <p v-else class="confirm-copy">{{ metadataError ? `${metadataError}。可手动指定目标路径。` : '未找到 JAR，请指定目标路径。' }}</p>
 
         <form class="create-form" @submit.prevent="startUpload">
-          <label for="jar-upload-file">选择文件</label>
-          <input id="jar-upload-file" type="file" accept=".jar" :disabled="loading || uploading" autofocus required @change="chooseFile" />
+          <input ref="fileInput" id="jar-upload-file" class="sr-only" type="file" accept=".jar" :disabled="loading || uploading || serviceBusy" autofocus @change="chooseFile" />
+          <label for="jar-upload-file" class="frontend-dropzone jar-dropzone" :class="{ 'is-dragging': dragging, 'is-disabled': loading || uploading || serviceBusy }">
+            <strong>{{ dragging ? '松开即可选择该 JAR 文件' : '点击选择，或将 JAR 文件拖到此处' }}</strong>
+            <span>只接受 .jar 文件；上传会覆盖同路径的 JAR。</span>
+          </label>
           <p v-if="file" class="field-hint">{{ file.name }} · {{ formatBytes(file.size) }}</p>
           <label for="jar-upload-path">目标相对路径</label>
           <input id="jar-upload-path" v-model="targetPath" class="path-input" type="text" placeholder="lib/app.jar"
