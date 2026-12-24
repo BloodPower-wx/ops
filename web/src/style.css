@@ -1206,6 +1206,11 @@ tbody + tbody .group-row th { border-top: 1px solid var(--line); }
 .dialog-modal.frontend-upload-dialog { width: min(860px, calc(100vw - 32px)); }
 .dialog-modal.frontend-form-dialog { width: min(640px, calc(100vw - 32px)); }
 .dialog-modal.frontend-form-dialog .frontend-add-form { max-width: none; margin-top: 0; padding: 0; border: 0; background: transparent; }
+.dialog-modal.nginx-wizard-modal, .dialog-modal.nginx-review-modal, .dialog-modal.nginx-history-modal { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); overflow: hidden; }
+.dialog-modal.nginx-wizard-modal { width: min(720px, calc(100vw - 32px)); }
+.dialog-modal.nginx-review-modal { width: min(980px, calc(100vw - 32px)); }
+.dialog-modal.nginx-history-modal { width: min(880px, calc(100vw - 32px)); }
+.dialog-modal.nginx-wizard-modal .dialog-content, .dialog-modal.nginx-review-modal .dialog-content, .dialog-modal.nginx-history-modal .dialog-content { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; max-height: calc(100dvh - 32px); overflow: hidden; }
 .dialog-modal.frontend-backups-dialog { width: min(860px, calc(100vw - 32px)); }
 .dialog-modal.frontend-transfer-dialog { width: min(760px, calc(100vw - 32px)); }
 .frontend-op-content { display: grid; gap: 12px; max-height: calc(100dvh - 48px); overflow-y: auto; }

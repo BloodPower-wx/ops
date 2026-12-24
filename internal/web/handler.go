@@ -127,6 +127,8 @@ func buildHandler(config ops.Config, manager *ops.Manager, repository *ops.Repos
 	// nginx 配置管理：浏览/编辑配置文件，nginx -t 测试通过后才允许重载或重启。
 	mux.Handle("GET /api/nginx/status", h.requireSession(http.HandlerFunc(h.nginxStatus)))
 	mux.Handle("GET /api/nginx/files", h.requireSession(http.HandlerFunc(h.nginxFiles)))
+	mux.Handle("GET /api/nginx/active-files", h.requireSession(http.HandlerFunc(h.nginxActiveFiles)))
+	mux.Handle("GET /api/nginx/search", h.requireSession(http.HandlerFunc(h.nginxSearch)))
 	mux.Handle("GET /api/nginx/file", h.requireSession(http.HandlerFunc(h.nginxFile)))
 	mux.Handle("PUT /api/nginx/file", h.requireSession(http.HandlerFunc(h.saveNginxFile)))
 	mux.Handle("GET /api/nginx/file/history", h.requireSession(http.HandlerFunc(h.nginxHistory)))

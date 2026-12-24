@@ -44,6 +44,24 @@ func (h *handler) nginxFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+func (h *handler) nginxActiveFiles(w http.ResponseWriter, r *http.Request) {
+	res, err := h.nginx.LoadedFiles()
+	if err != nil {
+		writeNginxError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *handler) nginxSearch(w http.ResponseWriter, r *http.Request) {
+	res, err := h.nginx.SearchContent(r.URL.Query().Get("q"), 200)
+	if err != nil {
+		writeNginxError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (h *handler) nginxFile(w http.ResponseWriter, r *http.Request) {
 	content, err := h.nginx.ReadFile(r.URL.Query().Get("path"))
 	if err != nil {

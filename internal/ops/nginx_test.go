@@ -630,3 +630,70 @@ func TestNginxUnreadyDetectionRetriesAndRefresh(t *testing.T) {
 		t.Fatalf("expected refreshed conf after Refresh, got %#v", got)
 	}
 }
+
+func TestNginxPendingApplyLoadedFilesAndSearch(t *testing.T) {
+	manager, _, _ := newTestNginx(t)
+	if status := manager.Status(); status.PendingApply != nil {
+		t.Fatalf("expected unknown pendingApply before first reload, got %#v", status.PendingApply)
+	}
+	if _, err := manager.TestConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if status := manager.Status(); status.PendingApply == nil || *status.PendingApply {
+		t.Fatalf("expected pendingApply=false after reload, got %#v", status.PendingApply)
+	}
+	confDir := filepath.Dir(manager.Status().Conf)
+	siteFile := filepath.Join(confDir, "conf.d", "site.conf")
+	_ = os.WriteFile(siteFile, []byte("server {\n    listen 8088;\n}\n"), 0o640)
+	if status := manager.Status(); status.PendingApply == nil || !*status.PendingApply {
+		t.Fatalf("expected pendingApply=true after external edit, got %#v", status.PendingApply)
+	}
+
+	// LoadedFiles 基于 nginx -T 输出解析文件列表（先确保 detection 已缓存，再替换 run 桩）。
+	_ = manager.Status()
+	origRun := manager.run
+	manager.run = func(ctx context.Context, name string, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "-T" {
+			return "# configuration file " + manager.Status().Conf + ":\nserver {}\n# configuration file " + siteFile + ":\n", nil
+		}
+		return origRun(ctx, name, args...)
+	}
+	loaded, err := manager.LoadedFiles()
+	wantSite := filepath.ToSlash(siteFile)
+	found := false
+	for _, f := range loaded.Files {
+		if f == wantSite {
+			found = true
+		}
+	}
+	if err != nil || !loaded.Available || !found {
+		t.Fatalf("loaded files = %#v, err=%v", loaded, err)
+	}
+	manager.run = func(ctx context.Context, name string, args ...string) (string, error) {
+		return "nginx: configuration file test failed", errors.New("exit status 1")
+	}
+	failedLoad, err := manager.LoadedFiles()
+	if err != nil || failedLoad.Available {
+		t.Fatalf("failed nginx -T must return available=false without error, got %#v err=%v", failedLoad, err)
+	}
+
+	// 内容搜索大小写不敏感，且只搜可管理配置文件（不搜 mime.types）。
+	siteBody := "server {\n    proxy_set_header X-Custom-Token AbCdEf;\n}\n"
+	_ = os.WriteFile(siteFile, []byte(siteBody), 0o640)
+	search, err := manager.SearchContent("x-custom-token abcdef", 50)
+	if err != nil || len(search.Matches) != 1 || search.Matches[0].Path != "conf.d/site.conf" || search.Matches[0].Line != 2 {
+		t.Fatalf("search result = %#v, err=%v", search, err)
+	}
+	mimeSearch, err := manager.SearchContent("types", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range mimeSearch.Matches {
+		if m.Path == "mime.types" {
+			t.Fatalf("mime.types should not be searched: %#v", m)
+		}
+	}
+}

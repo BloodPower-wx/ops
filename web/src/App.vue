@@ -342,7 +342,7 @@ async function request(path, options = {}) {
 
   const contentType = response.headers.get('content-type') ?? ''
   const body = contentType.includes('application/json') ? await response.json() : null
-  if (!response.ok) throw Object.assign(new Error(body?.error || body?.message || `请求失败（${response.status}）。`), { status: response.status, code: body?.code })
+  if (!response.ok) throw Object.assign(new Error(body?.error || body?.message || `请求失败（${response.status}）。`), { status: response.status, code: body?.code, output: typeof body?.output === 'string' ? body.output : '' })
   return body
 }
 

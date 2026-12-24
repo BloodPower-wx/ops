@@ -122,6 +122,28 @@ type NginxStatus struct {
 	Running     *bool            `json:"running,omitempty"`
 	Reloadable  bool             `json:"reloadable"`
 	LastTest    *NginxTestResult `json:"lastTest,omitempty"`
+	// PendingApply 表示当前磁盘配置与最近一次成功 reload/restart 的配置不一致；nil 表示面板内尚未确认过生效状态。
+	PendingApply *bool `json:"pendingApply,omitempty"`
+}
+
+// NginxLoadedFiles 是通过 nginx -T 解析出的当前实际加载的配置文件绝对路径列表。
+type NginxLoadedFiles struct {
+	Available bool     `json:"available"`
+	Files     []string `json:"files"`
+	Problem   string   `json:"problem,omitempty"`
+}
+
+// NginxSearchHit 是跨文件内容搜索命中的一行。
+type NginxSearchHit struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
+// NginxSearchResult 是跨文件内容搜索结果。
+type NginxSearchResult struct {
+	Matches   []NginxSearchHit `json:"matches"`
+	Truncated bool             `json:"truncated"`
 }
 
 // NginxFileEntry 是配置文件树里的一项。
@@ -198,8 +220,9 @@ type NginxManager struct {
 	quitLimit  time.Duration
 	pidAlive   func(pid int) bool
 
-	detection *nginxDetection
-	lastTest  *NginxTestResult
+	detection          *nginxDetection
+	lastTest           *NginxTestResult
+	appliedFingerprint string
 }
 
 func NewNginxManager(cfg NginxConfig, backupDir string) *NginxManager {
@@ -475,12 +498,19 @@ func (m *NginxManager) Status() NginxStatus {
 		RestartMode: det.restartMode,
 		Running:     det.running,
 	}
-	if det.ready && m.lastTest != nil {
-		copyResult := *m.lastTest
-		copyResult.Errors = append([]NginxTestError(nil), m.lastTest.Errors...)
-		copyResult.Stale = m.fingerprintLocked(det) != m.lastTest.Fingerprint
-		status.LastTest = &copyResult
-		status.Reloadable = copyResult.Passed && !copyResult.Stale
+	if det.ready {
+		fp := m.fingerprintLocked(det)
+		if m.appliedFingerprint != "" {
+			pending := m.appliedFingerprint != fp
+			status.PendingApply = &pending
+		}
+		if m.lastTest != nil {
+			copyResult := *m.lastTest
+			copyResult.Errors = append([]NginxTestError(nil), m.lastTest.Errors...)
+			copyResult.Stale = fp != m.lastTest.Fingerprint
+			status.LastTest = &copyResult
+			status.Reloadable = copyResult.Passed && !copyResult.Stale
+		}
 	}
 	return status
 }
@@ -1180,6 +1210,7 @@ func (m *NginxManager) Reload() (NginxActionResult, error) {
 		}
 		return result, fmt.Errorf("重载失败：%s", result.Output)
 	}
+	m.appliedFingerprint = m.lastTest.Fingerprint
 	return result, nil
 }
 
@@ -1212,6 +1243,7 @@ func (m *NginxManager) Restart() (NginxActionResult, error) {
 			}
 			return result, fmt.Errorf("重启失败：%s", result.Output)
 		}
+		m.appliedFingerprint = m.lastTest.Fingerprint
 		return result, nil
 	}
 	// 非 systemd：先给正在运行的 master 发 quit，并等待旧进程退出后再启动新进程。
@@ -1253,7 +1285,108 @@ func (m *NginxManager) Restart() (NginxActionResult, error) {
 		if result.Output == "" {
 			result.Output = startErr.Error()
 		}
-		return result, fmt.Errorf("重启失败（旧进程已退出，请手动启动 nginx）：%s", result.Output)
+		return result, fmt.Errorf("重启失败（旧进程已退出）：%s", result.Output)
+	}
+	m.appliedFingerprint = m.lastTest.Fingerprint
+	return result, nil
+}
+
+var nginxDumpFileHeader = "# configuration file "
+
+// LoadedFiles 执行 nginx -T 解析当前配置实际加载的文件路径（含被 include 的任意路径文件）。
+// 当 nginx -T 本身失败（如配置有语法错误）时返回 Available=false，由页面隐藏提示避免误报。
+func (m *NginxManager) LoadedFiles() (NginxLoadedFiles, error) {
+	if m == nil || !m.cfg.Enabled {
+		return NginxLoadedFiles{}, ErrNginxDisabled
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	det, err := m.requireReadyLocked()
+	if err != nil {
+		return NginxLoadedFiles{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), nginxTestTimeout)
+	output, runErr := m.run(ctx, det.bin, "-T", "-c", det.conf)
+	cancel()
+	if runErr != nil {
+		return NginxLoadedFiles{Available: false, Problem: "nginx -T 未能执行成功（可能当前配置存在错误），暂不提示文件引用状态"}, nil
+	}
+	seen := map[string]bool{}
+	files := make([]string, 0, 16)
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !strings.HasPrefix(line, nginxDumpFileHeader) || !strings.HasSuffix(line, ":") {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(line, nginxDumpFileHeader), ":")
+		if !filepath.IsAbs(name) {
+			if det.prefix != "" {
+				name = filepath.Join(det.prefix, name)
+			} else {
+				name = filepath.Join(det.confDir, name)
+			}
+		}
+		clean := filepath.Clean(name)
+		paths := []string{clean}
+		if resolved, evalErr := filepath.EvalSymlinks(clean); evalErr == nil {
+			paths = append(paths, resolved)
+		}
+		for _, p := range paths {
+			if !seen[p] {
+				seen[p] = true
+				files = append(files, filepath.ToSlash(p))
+			}
+		}
+	}
+	sort.Strings(files)
+	return NginxLoadedFiles{Available: true, Files: files}, nil
+}
+
+// SearchContent 在可管理的配置文件内容中做大小写不敏感的子串搜索，返回文件与行号（按真实目标去重）。
+func (m *NginxManager) SearchContent(query string, limit int) (NginxSearchResult, error) {
+	result := NginxSearchResult{Matches: make([]NginxSearchHit, 0)}
+	keyword := strings.TrimSpace(query)
+	if keyword == "" || len(keyword) > 400 {
+		return result, ErrNginxContent
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	det, err := m.requireReadyLocked()
+	if err != nil {
+		return result, err
+	}
+	lowerKeyword := strings.ToLower(keyword)
+	seenFull := map[string]bool{}
+	for _, entry := range m.managedFilesLocked(det) {
+		if len(result.Matches) >= limit {
+			result.Truncated = true
+			break
+		}
+		full, resolveErr := resolveManagedLocked(det, entry.Path)
+		if resolveErr != nil || seenFull[full] {
+			continue
+		}
+		seenFull[full] = true
+		data, ok, readErr := readNginxText(full)
+		if readErr != nil || !ok {
+			continue
+		}
+		for idx, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(strings.ToLower(line), lowerKeyword) {
+				trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
+				if len(trimmed) > 240 {
+					trimmed = trimmed[:240] + "…"
+				}
+				result.Matches = append(result.Matches, NginxSearchHit{Path: entry.Path, Line: idx + 1, Text: trimmed})
+				if len(result.Matches) >= limit {
+					result.Truncated = true
+					break
+				}
+			}
+		}
 	}
 	return result, nil
 }

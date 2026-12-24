@@ -3,7 +3,8 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { basicSetup } from 'codemirror'
 import { Decoration, EditorView, keymap } from '@codemirror/view'
 import { Compartment, EditorState, Prec, StateEffect, StateField } from '@codemirror/state'
-import { HighlightStyle, StreamLanguage, syntaxHighlighting, foldAll, unfoldAll } from '@codemirror/language'
+import { HighlightStyle, StreamLanguage, syntaxHighlighting, foldAll, unfoldAll, foldedRanges, unfoldEffect } from '@codemirror/language'
+import { gotoLine } from '@codemirror/search'
 import { nginx } from '@codemirror/legacy-modes/mode/nginx'
 import { tags } from '@lezer/highlight'
 import { blockSnippetEdit } from './nginxConf.js'
@@ -53,6 +54,27 @@ const errorLineField = StateField.define({
   provide: field => EditorView.decorations.from(field),
 })
 
+const setJumpLine = StateEffect.define()
+let jumpFlashTimer = null
+const jumpLineField = StateField.define({
+  create: () => Decoration.none,
+  update(decorations, transaction) {
+    decorations = decorations.map(transaction.changes)
+    for (const effect of transaction.effects) {
+      if (!effect.is(setJumpLine)) continue
+      if (!effect.value) return Decoration.none
+      try {
+        const line = transaction.state.doc.line(Math.min(Math.max(1, effect.value), transaction.state.doc.lines))
+        return Decoration.set([Decoration.line({ class: 'cm-nginx-jump-line' }).range(line.from)])
+      } catch {
+        return Decoration.none
+      }
+    }
+    return decorations
+  },
+  provide: field => EditorView.decorations.from(field),
+})
+
 const nginxTheme = EditorView.theme({
   '&': { height: '100%', fontSize: '13px', color: 'var(--ink)', backgroundColor: 'var(--surface)' },
   '&.cm-focused': { outline: 'none' },
@@ -65,7 +87,10 @@ const nginxTheme = EditorView.theme({
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'var(--accent-soft)' },
   '.cm-matchingBracket': { backgroundColor: 'var(--accent-soft)', outline: '1px solid var(--accent-line)' },
   '.cm-nginx-error-line': { backgroundColor: 'var(--danger-soft)', boxShadow: 'inset 3px 0 0 var(--danger)' },
+  '.cm-nginx-jump-line': { backgroundColor: 'var(--accent-soft)', boxShadow: 'inset 3px 0 0 var(--accent)' },
   '.cm-tooltip': { border: '1px solid var(--line-strong)', borderRadius: '6px', boxShadow: 'var(--card-shadow)' },
+  '.cm-panels': { backgroundColor: 'var(--soft)', color: 'var(--ink)', borderBottom: '1px solid var(--line)' },
+  '.cm-panels input': { border: '1px solid var(--line-strong)', borderRadius: '4px', backgroundColor: 'var(--surface)', color: 'var(--ink)', padding: '2px 6px' },
 }, { dark: false })
 
 function cursorInfo(state) {
@@ -79,18 +104,23 @@ function buildState(doc) {
     doc,
     extensions: [
       basicSetup,
-      Prec.highest(keymap.of([{
-        key: 'Mod-s',
-        preventDefault: true,
-        run: () => {
-          emit('save')
-          return true
+      Prec.highest(keymap.of([
+        {
+          key: 'Mod-s',
+          preventDefault: true,
+          run: () => {
+            emit('save')
+            return true
+          },
         },
-      }])),
+        // 把 Ctrl/Cmd+G 绑定到跳行（默认被查找下一个占用，查找下一个仍有 F3 可用）。
+        { key: 'Mod-g', preventDefault: true, run: gotoLine },
+      ])),
       nginxLanguage,
       syntaxHighlighting(nginxHighlight),
       nginxTheme,
       errorLineField,
+      jumpLineField,
       EditorView.lineWrapping,
       editableCompartment.of(EditorView.editable.of(!props.readonly)),
       EditorView.updateListener.of(update => {
@@ -127,14 +157,28 @@ watch(() => props.errorLine, line => {
   if (line) goToLine(line, { focus: false })
 })
 
+// goToLine 跳转到指定行：展开包裹目标行的折叠块，置顶显示该行并短暂高亮，便于在长配置里一眼找到目标块。
 function goToLine(line, { focus = true } = {}) {
   if (!view) return
   const target = Math.min(Math.max(1, Number(line) || 1), view.state.doc.lines)
+  const targetPos = view.state.doc.line(target).from
+  const unfoldEffects = []
+  const iter = foldedRanges(view.state).iter()
+  while (iter.next()) {
+    if (iter.value.from <= targetPos && iter.value.to >= targetPos) {
+      unfoldEffects.push(unfoldEffect.of({ from: iter.value.from, to: iter.value.to }))
+    }
+  }
+  if (unfoldEffects.length) view.dispatch({ effects: unfoldEffects })
   const info = view.state.doc.line(target)
   view.dispatch({
     selection: { anchor: info.from },
-    effects: EditorView.scrollIntoView(info.from, { y: 'center' }),
+    effects: [EditorView.scrollIntoView(info.from, { y: 'start', yMargin: 12 }), setJumpLine.of(target)],
   })
+  if (jumpFlashTimer) clearTimeout(jumpFlashTimer)
+  jumpFlashTimer = setTimeout(() => {
+    if (view) view.dispatch({ effects: setJumpLine.of(null) })
+  }, 1600)
   if (focus) view.focus()
 }
 
@@ -175,6 +219,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (jumpFlashTimer) clearTimeout(jumpFlashTimer)
   view?.destroy()
   view = undefined
 })
@@ -187,5 +232,5 @@ onBeforeUnmount(() => {
 <style scoped>
 .nginx-editor { height: 100%; min-height: 0; overflow: hidden; }
 .nginx-editor :deep(.cm-editor) { height: 100%; }
-.nginx-editor :deep(.cm-scroller) { overflow: auto; }
+.nginx-editor :deep(.cm-scroller) { overflow: auto; overscroll-behavior: contain; }
 </style>

@@ -12,7 +12,7 @@ function loadPage(request) {
   const mounted = []
   const emitted = []
   const confirmations = []
-  const state = runInNewContext(`${setup}\n;({ status, files, currentPath, current, original, draft, error, notice, errorLine, busy, reloadable, restartable, reloadHint, lastTest, outline, crumbs, wizard, wizardTarget, wizardError, wizardBlock, dirty, dirtyPaths, hasUnsaved, reviewOpen, conflictActive, diffStats, historyOpen, backups, historyPreview, openFile, save, saveAllDirty, discardDraftToOriginal, testConfig, reloadNginx, formatDraft, jumpToError, openWizard, applyWizard, openHistory, previewBackup, loadBackupToDraft, refreshAll })`, {
+  const state = runInNewContext(`${setup}\n;({ status, files, currentPath, current, original, draft, error, notice, errorLine, busy, reloadable, restartable, reloadHint, lastTest, testWarnList, testIssueItems, testBannerTone, currentNotLoaded, wizardDuplicateNames, outline, visibleOutline, outlineQuery, outlineScope, crumbs, wizard, wizardTarget, wizardError, wizardBlock, dirty, dirtyPaths, hasUnsaved, reviewOpen, conflictActive, diffStats, historyOpen, backups, historyPreview, actionFailure, saveAndTestBusy, externalChanged, searchMode, contentQuery, contentResults, openFile, save, saveAllDirty, saveAndTest, restartNginx, discardDraftToOriginal, testConfig, reloadNginx, formatDraft, jumpToError, openWizard, applyWizard, openHistory, previewBackup, loadBackupToDraft, refreshAll, runContentSearch, jumpToSearchHit, checkExternalChange, recoverTestAndStart })`, {
     ref, computed, reactive, watch, nextTick, diffLines,
     NGINX_SNIPPETS, breadcrumbAt, buildServerBlock, formatNginx, insertServerBlock, parseOutline,
     defineProps: () => ({ request }),
@@ -164,7 +164,8 @@ test('nginx page wizard inserts a generated server block into the http block of 
   const page = loadPage(api.request)
   await page.mount()
   page.openWizard()
-  assert.equal(page.wizardTarget.value, 'nginx.conf')
+  assert.equal(page.wizardTarget.value, 'conf.d/app.conf', '默认优先写入非主配置分站文件')
+  page.wizardTarget.value = 'nginx.conf'
   page.wizard.serverName = 'new.example.com'
   page.wizard.mode = 'proxy'
   page.wizard.proxyTarget = '127.0.0.1:9000'
@@ -353,4 +354,154 @@ test('saving via real file syncs cached symlink entry version so it never self-c
   await page.openFile('sites-enabled/default')
   assert.match(page.draft.value, /listen 8080;/)
   assert.equal(page.dirty.value, false)
+})
+
+test('outline filter narrows blocks and preserves original line numbers', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  assert.ok(page.outline.value.length > 0)
+
+  page.outlineQuery.value = '不存在的块xyz'
+  assert.equal(page.visibleOutline.value.length, 0)
+  page.outlineQuery.value = 'http'
+  assert.ok(page.visibleOutline.value.length > 0)
+  assert.ok(page.visibleOutline.value.every(item => item.line >= 1 && item.line <= mainConf.split('\n').length))
+
+  // 切换文件时自动清空大纲筛选。
+  await page.openFile('conf.d/app.conf')
+  assert.equal(page.outlineQuery.value, '')
+})
+
+test('nginx dialogs apply width classes on OpsDialog outer shell instead of inner section', () => {
+  const source = readFileSync(new URL('../src/NginxPage.vue', import.meta.url), 'utf8')
+  assert.match(source, /<OpsDialog v-if="wizardOpen" class="nginx-wizard-modal"/)
+  assert.match(source, /<OpsDialog v-if="reviewOpen" class="nginx-review-modal"/)
+  assert.match(source, /<OpsDialog v-if="historyOpen" class="nginx-history-modal"/)
+  assert.doesNotMatch(source, /<section class="modal-section nginx-wizard">/)
+})
+
+test('passed nginx -t with warn shows amber warning banner instead of hiding warnings', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  page.status.value = {
+    ...page.status.value,
+    lastTest: {
+      passed: true, at: '2026-12-24T08:00:00Z', stale: false, output: 'syntax is ok',
+      errors: [{ level: 'warn', message: 'conflicting server name "a.com" on 0.0.0.0:80, ignored', file: '/etc/nginx/conf.d/a.conf', line: 3, path: 'conf.d/app.conf', managed: true }],
+    },
+  }
+  assert.equal(page.testBannerTone.value, 'is-warn')
+  assert.equal(page.testWarnList.value.length, 1)
+  assert.equal(page.testIssueItems.value.length, 1)
+})
+
+test('saveAndTest saves before testing and aborts test when save hits 412 conflict', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+
+  page.draft.value = mainConf.replace('worker_processes auto;', 'worker_processes 4;')
+  await page.saveAndTest()
+  assert.equal(api.contents['nginx.conf'], page.draft.value)
+  assert.ok(api.calls.some(call => call.method === 'POST' && call.path === '/api/nginx/test'))
+  assert.equal(page.lastTest.value.passed, true)
+
+  const beforeTestCalls = api.calls.filter(call => call.method === 'POST' && call.path === '/api/nginx/test').length
+  page.draft.value = 'worker_processes 8;\n'
+  api.externalEdit('nginx.conf', mainConf + '# external\n')
+  await page.saveAndTest()
+  assert.equal(page.conflictActive.value, true)
+  assert.equal(api.calls.filter(call => call.method === 'POST' && call.path === '/api/nginx/test').length, beforeTestCalls, 'must not test after failed save')
+})
+
+test('restart works when nginx is stopped and failure exposes raw output for rescue', async () => {
+  let restartFails = true
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const request = async (path, options = {}) => {
+    if (path === '/api/nginx/restart' && options?.method === 'POST') {
+      if (restartFails) {
+        const err = Object.assign(new Error('重启失败（旧进程已退出）：bind() failed'), { status: 502, output: 'nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)' })
+        throw err
+      }
+      return { message: 'nginx 已重启' }
+    }
+    return api.request(path, options)
+  }
+  const page = loadPage(request)
+  await page.mount()
+  await page.testConfig()
+  page.status.value = { ...page.status.value, running: false }
+  assert.equal(page.reloadable.value, false)
+  assert.equal(page.restartable.value, true)
+
+  const okFail = await page.restartNginx({ skipConfirm: true })
+  assert.equal(okFail, false)
+  assert.match(page.actionFailure.value.output, /Address already in use/)
+
+  restartFails = false
+  const okRecover = await page.restartNginx({ skipConfirm: true })
+  assert.equal(okRecover, true)
+  assert.equal(page.actionFailure.value, null)
+})
+
+test('wizard duplicate domain detection, outline scope and cross-file content search', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const baseRequest = api.request
+  const request = async (path, options = {}) => {
+    if (path.startsWith('/api/nginx/search?')) return { matches: [{ path: 'conf.d/app.conf', line: 2, text: 'listen 8080;' }], truncated: false }
+    return baseRequest(path, options)
+  }
+  const page = loadPage(request)
+  await page.mount()
+
+  page.draft.value = 'server {\n    server_name dup.example.com;\n    location /api {\n        proxy_pass http://127.0.0.1:9000;\n    }\n}\nserver {\n    server_name other.example.com;\n}\nupstream backend {\n    server 127.0.0.1:9000;\n}\n'
+  page.openWizard()
+  page.wizardTarget.value = 'nginx.conf'
+  page.wizard.serverName = 'dup.example.com fresh.example.com'
+  assert.deepEqual([...page.wizardDuplicateNames.value], ['dup.example.com'])
+
+  page.outlineScope.value = 'sites'
+  assert.ok(page.visibleOutline.value.length >= 3)
+  assert.ok(page.visibleOutline.value.every(item => item.type === 'server' || item.type === 'upstream'))
+
+  page.searchMode.value = 'content'
+  page.contentQuery.value = 'listen'
+  await page.runContentSearch()
+  assert.equal(page.contentResults.value.length, 1)
+  await page.jumpToSearchHit(page.contentResults.value[0])
+  assert.equal(page.currentPath.value, 'conf.d/app.conf')
+})
+
+test('external server change auto-syncs clean file but only flags dirty draft', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const page = loadPage(api.request)
+  await page.mount()
+  assert.equal(page.currentPath.value, 'nginx.conf')
+
+  api.externalEdit('nginx.conf', mainConf + '# clean external\n')
+  await page.checkExternalChange()
+  assert.equal(page.draft.value, mainConf + '# clean external\n')
+  assert.equal(page.externalChanged.value, false)
+
+  page.draft.value = 'my precious dirty draft'
+  api.externalEdit('nginx.conf', mainConf + '# second external\n')
+  await page.checkExternalChange()
+  assert.equal(page.draft.value, 'my precious dirty draft', 'dirty draft must never be overwritten')
+  assert.equal(page.externalChanged.value, true)
+})
+
+test('currentNotLoaded flags non-main file missing from nginx -T loaded paths', async () => {
+  const api = createFakeServer({ 'nginx.conf': mainConf, 'conf.d/app.conf': siteConf })
+  const request = async (path, options = {}) => {
+    if (path === '/api/nginx/active-files') return { available: true, files: ['/etc/nginx/nginx.conf'] }
+    return api.request(path, options)
+  }
+  const page = loadPage(request)
+  await page.mount()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(page.currentNotLoaded.value, false, 'main conf never flagged')
+  await page.openFile('conf.d/app.conf')
+  assert.equal(page.currentNotLoaded.value, true, 'non-main file absent from nginx -T must be flagged')
 })
