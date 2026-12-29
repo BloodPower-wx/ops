@@ -112,7 +112,7 @@ test('the row file link navigates to files and the row log link goes straight to
   assert.deepEqual(pushes, ['/logs?group=g1&app=worker', '/apps/order%20api/files'])
 })
 
-test('unknown and running registrations can be deleted via the red delete action unless busy', async () => {
+test('unknown and running registrations can be deleted via the red delete item in More unless busy', async () => {
   const calls = []
   const app = appState('askDeleteService, canRemoveService, confirmAction, jobs, pendingAction', {
     fetch: async (path, options) => {
@@ -140,8 +140,11 @@ test('unknown and running registrations can be deleted via the red delete action
   assert.equal(app.canRemoveService({ id: 'worker', status: 'unknown' }), false)
 
   const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
-  assert.match(template, /class="delete-action" variant="destructive"[^>]*>/)
-  assert.ok(template.includes('>删除</Button>'))
+  assert.match(template, /<DropdownMenuItem destructive class="delete-action"/)
+  assert.ok(template.includes('>删除</DropdownMenuItem>'))
+  assert.ok(template.indexOf('<DropdownMenu>') < template.indexOf('>删除</DropdownMenuItem>'))
+  assert.ok(template.indexOf('>删除</DropdownMenuItem>') < template.indexOf('</DropdownMenu>'))
+  assert.equal(template.includes('>删除</Button>'), false)
   assert.ok(template.includes('确认删除'))
   assert.equal(template.includes('移除登记'), false)
 })

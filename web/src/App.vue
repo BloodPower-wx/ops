@@ -1404,11 +1404,12 @@ onBeforeUnmount(() => {
                           <template #default="{ afterClose }">
                             <DropdownMenuItem :disabled="isBusy(service.id)" @select="afterClose(() => openLaunchSettings(service))"><UiIcon name="settings" :size="14" />启动配置</DropdownMenuItem>
                             <DropdownMenuItem v-if="service.managementMode === 'script'" :disabled="isBusy(service.id)" @select="afterClose(() => askForAction('use-builtin', { scope: 'service', service }))"><UiIcon name="swap" :size="14" />切换为内置管理</DropdownMenuItem>
+                            <div class="dropdown-divider" role="separator"></div>
+                            <DropdownMenuItem destructive class="delete-action" :disabled="!canRemoveService(service)"
+                              title="删除面板中的应用登记（不停止进程、不删除服务器文件）" :aria-label="'删除 ' + service.name"
+                              @select="afterClose(() => { if (canRemoveService(service)) askDeleteService(service) })"><UiIcon name="trash" :size="14" />删除</DropdownMenuItem>
                           </template>
                         </DropdownMenu>
-                        <Button class="delete-action" variant="destructive" size="sm" :disabled="!canRemoveService(service)"
-                          :title="canRemoveService(service) ? '删除面板中的应用登记（不停止进程、不删除服务器文件）' : '应用正在执行任务，请等待任务结束后再删除'"
-                          :aria-label="'删除 ' + service.name" @click="askDeleteService(service)"><UiIcon name="trash" :size="13" />删除</Button>
                       </div>
                     </TableCell>
                   </TableRow>
