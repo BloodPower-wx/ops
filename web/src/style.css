@@ -598,6 +598,15 @@ tbody + tbody .group-row th { border-top: 1px solid var(--line); }
 .jar-details dt { color: var(--muted); }
 .jar-details dd, .jar-upload .field-hint { overflow-wrap: anywhere; }
 .jar-upload progress { width: 100%; accent-color: var(--accent); }
+.jar-dropzone.is-compact { padding: 9px 12px; }
+.jar-dropzone.is-compact strong { font-size: 12px; font-weight: 500; color: var(--secondary); }
+.jar-upload .frontend-file-card { border-color: var(--accent-line); }
+.jar-upload .frontend-file-meta strong { font-weight: 600; }
+.frontend-file-meta .jar-file-badge { display: inline-grid; place-items: center; padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font: 11px/1.4 var(--mono); }
+.frontend-file-meta .jar-file-ready { padding: 1px 6px; border-radius: 4px; background: var(--green-soft); color: var(--green); font-size: 11px; }
+.jar-upload .frontend-progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.jar-upload .modal-actions .notice-action { margin-left: 0; }
+.jar-upload .modal-actions .jar-reupload-action { margin-right: auto; }
 .panel-update .confirm-copy code { overflow-wrap: anywhere; }
 .panel-update-rollback { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 .panel-update-rollback-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

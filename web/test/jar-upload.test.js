@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { computed, ref, shallowRef } from 'vue'
+import { formatBytes } from '../src/domain.js'
 
 const read = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 
@@ -21,8 +22,8 @@ function uploadDialog({ metadata, confirm = () => true } = {}) {
     append(name, file) { Object.assign(this, { name, file }) }
   }
   const setup = read('JarUploadDialog.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
-  const dialog = runInNewContext(`${setup}\n;({ chooseFile, dragging, onDragOver, onDragLeave, onDrop, targetPath, startUpload, progress, progressText, error, result, requestClose, restartNow })`, {
-    computed, ref, shallowRef,
+  const dialog = runInNewContext(`${setup}\n;({ chooseFile, clearSelectedFile, cancelUpload, resetForReupload, dragging, onDragOver, onDragLeave, onDrop, targetPath, startUpload, progress, progressPercent, progressText, error, notice, file, fileProblem, canSubmitUpload, uploading, result, requestClose, restartNow })`, {
+    computed, ref, shallowRef, formatBytes,
     defineProps: () => ({
       service: { id: 'app' }, request: async () => {
         if (!metadata) throw Object.assign(new Error('未找到 JAR'), { status: 404 })
@@ -135,7 +136,7 @@ test('reports progress, preserves the file after failure, and waits for an expli
   assert.equal(first.url, '/api/services/app/jar?path=new.jar')
   first.upload.onprogress({ loaded: 1100, total: 2200, lengthComputable: true })
   assert.equal(dialog.progress.value, 1024)
-  assert.match(dialog.progressText.value, /1,024.*2,048/)
+  assert.match(dialog.progressText.value, /1 KiB.*2 KiB/)
   first.status = 507
   first.response = { error: '磁盘空间不足' }
   first.onload()
@@ -227,4 +228,71 @@ test('closing during upload requires confirmation and aborts after approval', as
   dialog.requestClose()
   assert.equal(requests[0].aborted, true)
   assert.ok(events.some(([event]) => event === 'close'))
+})
+
+test('selected file can be removed and invalid files are rejected before submitting', async () => {
+  const { dialog, requests, loaded } = uploadDialog({ metadata: { path: 'lib/app.jar', size: 1 } })
+  await loaded
+  assert.equal(dialog.canSubmitUpload.value, false)
+  choose(dialog, 'notes.txt')
+  assert.match(dialog.fileProblem.value, /\.jar/)
+  assert.equal(dialog.canSubmitUpload.value, false)
+  dialog.startUpload()
+  assert.equal(requests.length, 0)
+
+  choose(dialog, 'new.jar')
+  assert.equal(dialog.fileProblem.value, '')
+  assert.equal(dialog.canSubmitUpload.value, true)
+  dialog.clearSelectedFile()
+  assert.equal(dialog.file.value, null)
+  assert.equal(dialog.error.value, '')
+  assert.equal(dialog.canSubmitUpload.value, false)
+  dialog.startUpload()
+  assert.equal(requests.length, 0)
+})
+
+test('upload can be cancelled and reports a notice without treating it as an error', async () => {
+  let confirmed = false
+  const { dialog, requests, loaded } = uploadDialog({ confirm: () => confirmed })
+  await loaded
+  choose(dialog)
+  dialog.startUpload()
+  const xhr = requests[0]
+  xhr.upload.onload()
+  assert.equal(dialog.progressPercent.value, 100)
+  dialog.cancelUpload()
+  assert.equal(xhr.aborted, undefined)
+  confirmed = true
+  dialog.cancelUpload()
+  assert.equal(xhr.aborted, true)
+  assert.equal(dialog.uploading.value, false)
+  assert.equal(dialog.error.value, '')
+  assert.match(dialog.notice.value, /已取消上传请求/)
+})
+
+test('completed upload can return to the form for another JAR', async () => {
+  const { dialog, requests, loaded } = uploadDialog({ metadata: { path: 'lib/app.jar', size: 1 } })
+  await loaded
+  choose(dialog)
+  dialog.startUpload()
+  requests[0].status = 200
+  requests[0].response = { path: 'lib/app.jar', size: 2048, sha256: '1234567890abcdef', backup: true, canRestart: true }
+  requests[0].onload()
+  assert.equal(dialog.result.value.path, 'lib/app.jar')
+  await dialog.resetForReupload()
+  assert.equal(dialog.result.value, null)
+  assert.equal(dialog.file.value, null)
+  assert.equal(dialog.targetPath.value, 'lib/app.jar')
+  assert.equal(dialog.canSubmitUpload.value, false)
+})
+
+test('upload dialog uses the shared file card, compact dropzone, progress box and reupload action', () => {
+  const source = read('JarUploadDialog.vue')
+  assert.match(source, /'is-compact': Boolean\(file\)/)
+  assert.match(source, /class="frontend-file-card"/)
+  assert.match(source, /移除文件/)
+  assert.match(source, /class="frontend-progress-box"/)
+  assert.match(source, /取消上传/)
+  assert.match(source, /重新上传 JAR/)
+  assert.match(source, /formatBytes \} from '\.\/domain\.js'/)
 })

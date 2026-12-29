@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import OpsDialog from './OpsDialog.vue'
 import UiIcon from './UiIcon.vue'
-import { activityJobPath } from './domain.js'
+import { activityJobPath, formatBytes } from './domain.js'
 
 const props = defineProps({
   service: { type: Object, required: true },
@@ -21,18 +21,21 @@ const dragging = ref(false)
 const targetPath = ref('')
 const result = ref(null)
 const error = ref('')
+const notice = ref('')
 const uploading = ref(false)
 const restarting = ref(false)
 const progress = ref(0)
 const processing = ref(false)
 const progressText = computed(() => `已传 ${formatBytes(progress.value)} / ${formatBytes(file.value?.size ?? 0)}`)
+const fileProblem = computed(() => (file.value && !/\.jar$/i.test(file.value.name) ? '请选择 .jar 文件。' : ''))
+const canSubmitUpload = computed(() => Boolean(file.value && !fileProblem.value && !loading.value && !uploading.value && !props.serviceBusy))
+const progressPercent = computed(() => {
+  if (!file.value?.size) return 0
+  return Math.min(100, Math.floor(progress.value / file.value.size * 100))
+})
 let pending = null
 let defaultPath = ''
 let unmounted = false
-
-function formatBytes(value) {
-  return `${value.toLocaleString('zh-CN')} 字节`
-}
 
 // Prevent the browser from opening a JAR dropped outside the dialog while it is open.
 function preventFileDrop(event) {
@@ -57,6 +60,9 @@ function applyFile(selected) {
   if (!selected) return
   file.value = selected
   error.value = ''
+  notice.value = ''
+  progress.value = 0
+  processing.value = false
   if (!targetPath.value || targetPath.value === defaultPath) {
     defaultPath = current.value?.path ?? selected.name ?? ''
     targetPath.value = defaultPath
@@ -65,6 +71,32 @@ function applyFile(selected) {
 
 function chooseFile(event) {
   applyFile(event.target.files?.[0] ?? null)
+}
+
+function clearSelectedFile() {
+  if (uploading.value || restarting.value) return
+  file.value = null
+  error.value = ''
+  notice.value = ''
+  progress.value = 0
+  processing.value = false
+  if (fileInput.value) fileInput.value.value = ''
+}
+
+async function resetForReupload() {
+  if (restarting.value) return
+  result.value = null
+  error.value = ''
+  notice.value = ''
+  progress.value = 0
+  processing.value = false
+  file.value = null
+  if (fileInput.value) fileInput.value.value = ''
+  try {
+    current.value = await props.request(endpoint.value)
+    targetPath.value = current.value.path ?? ''
+  } catch { /* 沿用已读取的目标路径 */ }
+  defaultPath = targetPath.value
 }
 
 function onDragOver(event) {
@@ -102,14 +134,16 @@ function setUploading(value) {
 }
 
 function startUpload() {
-  if (!file.value || loading.value || uploading.value || props.serviceBusy) return
+  if (!canSubmitUpload.value) return
   error.value = ''
+  notice.value = ''
   const path = targetPath.value
-  if (!/\.jar$/i.test(file.value.name) || !/\.jar$/i.test(path) ||
+  if (fileProblem.value || !/\.jar$/i.test(path) ||
     path.split('/').some(part => !part || part === '.' || part === '..' || /^\.env/i.test(part))) {
     error.value = '请选择 .jar 文件，并填写有效的目标相对路径。'
     return
   }
+  const chosen = file.value
   progress.value = 0
   processing.value = false
   const xhr = new XMLHttpRequest()
@@ -122,11 +156,11 @@ function startUpload() {
   }
   xhr.upload.onprogress = event => {
     if (pending !== xhr || !event.lengthComputable || !event.total) return
-    progress.value = Math.min(file.value.size, Math.floor(event.loaded / event.total * file.value.size))
+    progress.value = Math.min(chosen.size, Math.floor(event.loaded / event.total * chosen.size))
   }
   xhr.upload.onload = () => {
     if (pending !== xhr) return
-    progress.value = file.value.size
+    progress.value = chosen.size
     processing.value = true
   }
   xhr.onload = () => {
@@ -143,9 +177,15 @@ function startUpload() {
   xhr.onerror = xhr.ontimeout = () => {
     if (finish()) error.value = '上传连接已中断。请核对服务器上的目标文件后重试。'
   }
-  xhr.onabort = () => { finish() }
+  xhr.onabort = () => {
+    if (!finish() || unmounted) return
+    error.value = ''
+    notice.value = xhr.userCancel
+      ? '已取消上传请求；若文件已传完，服务端可能已完成替换，请核对目标 JAR。'
+      : '上传已中止，请核对目标 JAR 后再试。'
+  }
   const body = new FormData()
-  body.append('file', file.value)
+  body.append('file', chosen)
   setUploading(true)
   try {
     xhr.open('POST', `${endpoint.value}?path=${encodeURIComponent(path)}`)
@@ -155,6 +195,14 @@ function startUpload() {
     finish()
     error.value = cause.message
   }
+}
+
+function cancelUpload() {
+  const xhr = pending
+  if (!xhr || !uploading.value) return
+  if (processing.value && !window.confirm('文件已传完，服务端可能正在校验或写入 JAR。取消请求不能保证停止替换，确定仍要取消吗？')) return
+  xhr.userCancel = true
+  xhr.abort()
 }
 
 function requestClose() {
@@ -212,6 +260,7 @@ onBeforeUnmount(() => {
         <div class="modal-actions">
           <a v-if="result.jobId" class="notice-action" :href="activityJobPath(result.jobId)"
             @click.exact.prevent="emit('navigate', activityJobPath(result.jobId))">查看上传记录</a>
+          <button type="button" class="notice-action jar-reupload-action" :disabled="restarting" @click="resetForReupload">重新上传 JAR</button>
           <button type="button" class="button button-secondary" :disabled="restarting" @click="requestClose">稍后</button>
           <button type="button" class="button button-primary" :disabled="!result.canRestart || Boolean(result.warning) || restarting || serviceBusy" @click="restartNow">
             {{ restarting ? '正在提交…' : '立即重启' }}
@@ -230,24 +279,37 @@ onBeforeUnmount(() => {
 
         <form class="create-form" @submit.prevent="startUpload">
           <input ref="fileInput" id="jar-upload-file" class="sr-only" type="file" accept=".jar" :disabled="loading || uploading || serviceBusy" autofocus @change="chooseFile" />
-          <label for="jar-upload-file" class="frontend-dropzone jar-dropzone" :class="{ 'is-dragging': dragging, 'is-disabled': loading || uploading || serviceBusy }">
-            <strong>{{ dragging ? '松开即可选择该 JAR 文件' : '点击选择，或将 JAR 文件拖到此处' }}</strong>
-            <span>只接受 .jar 文件；上传会覆盖同路径的 JAR。</span>
+          <label for="jar-upload-file" class="frontend-dropzone jar-dropzone" :class="{ 'is-dragging': dragging, 'is-disabled': loading || uploading || serviceBusy, 'is-compact': Boolean(file) }">
+            <strong>{{ dragging ? '松开即可选择该 JAR 文件' : file ? '点击或拖入其他 JAR 以替换' : '点击选择，或将 JAR 文件拖到此处' }}</strong>
+            <span v-if="!file">只接受 .jar 文件；上传会覆盖同路径的 JAR。</span>
           </label>
-          <p v-if="file" class="field-hint">{{ file.name }} · {{ formatBytes(file.size) }}</p>
+          <div v-if="file" class="frontend-file-card">
+            <div class="frontend-file-meta">
+              <span class="jar-file-badge" aria-hidden="true">JAR</span>
+              <strong>{{ file.name }}</strong>
+              <span>{{ formatBytes(file.size) }}</span>
+              <span v-if="!fileProblem" class="jar-file-ready">已就绪</span>
+            </div>
+            <button class="button button-secondary button-small" type="button" :disabled="uploading || restarting" @click="clearSelectedFile">移除文件</button>
+          </div>
           <label for="jar-upload-path">目标相对路径</label>
           <input id="jar-upload-path" v-model="targetPath" class="path-input" type="text" placeholder="lib/app.jar"
             aria-describedby="jar-upload-path-hint" spellcheck="false" :disabled="loading || uploading" required />
           <p id="jar-upload-path-hint" class="field-hint">上传会覆盖同路径的 JAR。下次启动使用内置脚本解析到的路径。</p>
-          <template v-if="uploading">
-            <label for="jar-upload-progress">{{ processing ? '文件已传完，正在校验和写入…' : '上传进度' }}</label>
-            <progress id="jar-upload-progress" :max="file.size || 1" :value="progress"></progress>
+          <div v-if="uploading" class="frontend-progress-box" role="status" aria-live="polite">
+            <div class="frontend-progress-head">
+              <span>{{ processing ? '文件已传完，正在校验和写入…' : '正在上传 JAR…' }}</span>
+              <span v-if="!processing">{{ progressPercent }}%</span>
+            </div>
+            <progress id="jar-upload-progress" class="frontend-progress" :class="{ 'is-indeterminate': processing }" :max="file.size || 1" :value="processing ? undefined : progress" aria-label="JAR 上传进度"></progress>
             <p class="field-hint">{{ progressText }}</p>
-          </template>
-          <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
+          </div>
+          <p v-if="notice" class="notice notice-info" role="status">{{ notice }}</p>
+          <p v-if="error || fileProblem" class="notice notice-error" role="alert">{{ error || fileProblem }}</p>
           <div class="modal-actions">
-            <button type="button" class="button button-secondary" @click="requestClose">取消</button>
-            <button class="button button-primary" type="submit" :disabled="loading || !file || uploading || serviceBusy">上传</button>
+            <button v-if="uploading" type="button" class="button button-secondary" @click="cancelUpload">取消上传</button>
+            <button v-else type="button" class="button button-secondary" @click="requestClose">取消</button>
+            <button class="button button-primary" type="submit" :disabled="!canSubmitUpload">{{ uploading ? '正在上传…' : '上传' }}</button>
           </div>
         </form>
       </template>
