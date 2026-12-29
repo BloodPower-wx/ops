@@ -6,7 +6,7 @@ import DropdownMenuItem from './components/ui/DropdownMenuItem.vue'
 import UiIcon from './UiIcon.vue'
 import LogSearchPanel from './LogSearchPanel.vue'
 import { logSelection } from './domain.js'
-import { ALL_GROUPS, MAX_BACKGROUND_TRACKS, MAX_TRACKED_IDS, chunkIds, closeFromView, fitView, layoutCapacity, logGroupSelection, logTabSelection, mergeSnapshotLines, normalizeView, placeInView, uniqueIds } from './logWorkspace.js'
+import { ALL_GROUPS, MAX_BACKGROUND_TRACKS, MAX_TRACKED_IDS, chunkIds, closeFromView, filterLogLines, fitView, isLogContinuation, layoutCapacity, logGroupSelection, logTabSelection, mergeSnapshotLines, normalizeView, placeInView, selectLogEvents, uniqueIds } from './logWorkspace.js'
 
 const STORAGE_KEY = 'jarops.logWorkspace.v2'
 const emit = defineEmits(['settings-saved', 'route-sync'])
@@ -113,7 +113,7 @@ function projectCandidates(id = activeGroupId.value) {
 }
 
 function pane(id) {
-  return panes[id] ??= reactive({ lines: [], lineBytes: 0, scrollPending: false, scrollTop: 0, lastElement: null, paused: false, frozen: [], filter: '', levelOnly: false, toolsOpen: false, wrap: false, state: 'connecting', problem: '', archive: '', archiveRequestId: 0, dates: [], datesLoaded: false, datesRequestId: 0, expanded: false, gap: false, archiveLines: [], archiveError: '', archiveListError: '', truncated: false, follow: true, setting: false, draftLog: '', draftMarker: '', settingError: '' })
+  return panes[id] ??= reactive({ lines: [], lineBytes: 0, scrollPending: false, scrollTop: 0, lastElement: null, paused: false, frozen: [], filter: '', levelOnly: '', toolsOpen: false, wrap: false, state: 'connecting', problem: '', archive: '', archiveRequestId: 0, dates: [], datesLoaded: false, datesRequestId: 0, expanded: false, gap: false, archiveLines: [], archiveError: '', archiveListError: '', truncated: false, follow: true, setting: false, draftLog: '', draftMarker: '', settingError: '' })
 }
 
 function persistWorkspace() {
@@ -456,11 +456,28 @@ async function saveSettings(service, useDefault = false) {
 function pause(id) { const item = pane(id); item.paused = !item.paused; if (item.paused) item.frozen = [...item.lines]; else latest(id) }
 function latest(id) { const item = pane(id); item.follow = true; void nextTick(() => { const el = outputs[id]; if (el) { el.scrollTop = el.scrollHeight; item.scrollTop = el.scrollTop } }) }
 function onScroll(id, event) { const el = event.target; const item = pane(id); item.follow = el.scrollHeight - el.scrollTop - el.clientHeight <= 24; item.scrollTop = el.scrollTop }
-function display(id) {
+function displayInfo(id) {
   const item = pane(id)
-  let lines = item.archive ? item.archiveLines : item.paused ? item.frozen : item.lines
-  if (item.levelOnly) lines = lines.filter(line => /\b(FATAL|ERROR|WARN)\b/.test(line))
-  return item.filter ? lines.filter(line => line.toLowerCase().includes(item.filter.toLowerCase())) : lines
+  const source = item.archive ? item.archiveLines : item.paused ? item.frozen : item.lines
+  const events = selectLogEvents(source, item.levelOnly)
+  const lines = item.levelOnly ? events.flatMap(event => event.lines) : source
+  return { events: events.length, lines: filterLogLines(lines, '', item.filter) }
+}
+function display(id) { return displayInfo(id).lines }
+function displayCount(id) {
+  const info = displayInfo(id)
+  return info.events ? `${info.events} 处异常 · ${info.lines.length} 行` : `${info.lines.length} 行`
+}
+function cycleLevelOnly(id) {
+  const item = pane(id)
+  item.levelOnly = item.levelOnly === '' ? 'warn' : item.levelOnly === 'warn' ? 'error' : ''
+}
+function levelOnlyLabel(id) { return pane(id).levelOnly === 'error' ? '仅 ERROR' : 'ERROR/WARN' }
+function levelOnlyTitle(id) {
+  const mode = pane(id).levelOnly
+  if (mode === 'error') return '当前仅显示 ERROR/FATAL 及完整堆栈；点击恢复全部日志'
+  if (mode) return '当前显示 ERROR/WARN/FATAL 及完整堆栈；点击切换为仅 ERROR'
+  return '点击筛选 ERROR/WARN/FATAL 并保留异常堆栈，再点一次只看 ERROR'
 }
 function logLevel(line) {
   if (/\b(FATAL|ERROR)\b/.test(line)) return 'error'
@@ -605,11 +622,11 @@ onBeforeUnmount(() => { closeAllStreams(); syncFullscreenLock(false); window.rem
               <span v-if="showGroupPrefix" class="logs-pane-group">{{ service.groupName }}</span>
               <span v-if="pane(service.id).expanded" class="logs-fullscreen-hint">按 Esc 退出全屏</span>
               <span class="logs-pane-state" :class="{ 'logs-state-live': tabIsLive(service.id) }">{{ paneState(service.id) }}</span>
-              <span class="logs-pane-count" :title="pane(service.id).filter ? '筛选后的行数' : '已加载行数'">{{ display(service.id).length }} 行</span>
+              <span class="logs-pane-count" :title="pane(service.id).levelOnly ? '筛选后的异常事件与行数（含完整堆栈）' : pane(service.id).filter ? '筛选后的行数' : '已加载行数'">{{ displayCount(service.id) }}</span>
               <div class="logs-pane-head-tools">
                 <Button variant="ghost" size="sm" class="level-filter-btn" :class="{ 'is-active': pane(service.id).wrap }" :aria-pressed="pane(service.id).wrap" title="切换自动换行" @click="pane(service.id).wrap = !pane(service.id).wrap">自动换行</Button>
                 <Button v-if="!pane(service.id).archive" variant="ghost" size="sm" :title="pane(service.id).paused ? '继续接收滚动' : '暂停滚动查看'" @click="pause(service.id)">{{ pane(service.id).paused ? '继续' : '暂停' }}</Button>
-                <Button variant="ghost" size="sm" class="level-filter-btn" :class="{ 'is-active': pane(service.id).levelOnly }" :aria-pressed="pane(service.id).levelOnly" title="只看 WARN、ERROR、FATAL 级别" @click="pane(service.id).levelOnly = !pane(service.id).levelOnly">ERROR/WARN</Button>
+                <Button variant="ghost" size="sm" class="level-filter-btn" :class="{ 'is-active': pane(service.id).levelOnly, 'is-error-only': pane(service.id).levelOnly === 'error' }" :aria-pressed="!!pane(service.id).levelOnly" :title="levelOnlyTitle(service.id)" @click="cycleLevelOnly(service.id)">{{ levelOnlyLabel(service.id) }}</Button>
                 <Button v-if="!pane(service.id).follow && !pane(service.id).archive" variant="ghost" size="icon-sm" class="logs-head-icon" aria-label="回到最新" title="回到最新" @click="latest(service.id)"><UiIcon name="down" :size="14" /></Button>
                 <input v-model="pane(service.id).filter" class="logs-head-filter" type="search" placeholder="筛选日志" aria-label="搜索已加载日志" />
                 <DropdownMenu>
@@ -635,7 +652,7 @@ onBeforeUnmount(() => { closeAllStreams(); syncFullscreenLock(false); window.rem
             </header>
             <form v-if="pane(service.id).setting" class="log-settings-inline" @submit.prevent="saveSettings(service)"><label>日志路径 <input v-model="pane(service.id).draftLog" /></label><label>轮转标记 <input v-model="pane(service.id).draftMarker" /></label><span v-if="pane(service.id).settingError" class="form-error">{{ pane(service.id).settingError }}</span><button v-if="service.managementMode === 'builtin'" type="button" @click="saveSettings(service, true)">使用默认路径</button><button type="button" @click="pane(service.id).setting = false">取消</button><button type="submit">保存</button></form>
             <p v-if="pane(service.id).gap" class="archive-note">连接曾中断，缓存期间可能有缺口。<button type="button" class="clear-filters" @click="reloadLog(service.id)">重新拉取最新日志</button></p><p v-if="pane(service.id).archive ? pane(service.id).archiveError : pane(service.id).problem" class="form-error">{{ pane(service.id).archive ? pane(service.id).archiveError : pane(service.id).problem }}</p><p v-if="pane(service.id).archiveListError" class="form-error">{{ pane(service.id).archiveListError }}</p><p v-if="pane(service.id).truncated && pane(service.id).archive" class="archive-note">归档预览已截断。</p>
-            <pre :ref="setOutputRef(service.id)" class="logs-output" tabindex="0" role="region" :aria-label="service.name + '日志内容'" :class="{ wrapped: pane(service.id).wrap }" @scroll.passive="onScroll(service.id, $event)"><code><span v-for="(line, lineIndex) in display(service.id)" :key="lineIndex" class="log-line" :class="'log-' + logLevel(line)"><template v-for="(part, partIndex) in lineSegments(line, pane(service.id).filter)" :key="partIndex"><mark v-if="part.match">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template>{{ '\n' }}</span></code></pre>
+            <pre :ref="setOutputRef(service.id)" class="logs-output" tabindex="0" role="region" :aria-label="service.name + '日志内容'" :class="{ wrapped: pane(service.id).wrap }" @scroll.passive="onScroll(service.id, $event)"><code><span v-for="(line, lineIndex) in display(service.id)" :key="lineIndex" class="log-line" :class="['log-' + logLevel(line), { 'log-stack': pane(service.id).levelOnly && isLogContinuation(line) }]"><template v-for="(part, partIndex) in lineSegments(line, pane(service.id).filter)" :key="partIndex"><mark v-if="part.match">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template>{{ '\n' }}</span></code></pre>
           </section>
         </div>
         <div v-else class="logs-empty">

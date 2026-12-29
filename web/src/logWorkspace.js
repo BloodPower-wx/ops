@@ -85,3 +85,76 @@ export function mergeSnapshotLines(currentLines, snapshotLines, maxLines = 2000)
   }
   return { lines: currentLines, stale: true }
 }
+
+// Matches the event-header format recognized by internal/ops/logparse.go, so live
+// log filtering and historical anomaly search agree on what counts as a log event.
+const LOG_TIMESTAMP_HEAD = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+(.*)$/
+const LOG_LEVEL_HEAD = /^(?:(?:\d+|\[[^\]]*\])\s+)*(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b/
+const LOG_LEVEL_WORD = /\b(FATAL|ERROR|WARN|DEBUG|TRACE)\b/
+const LOG_LEVELS = new Set(['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL'])
+const WARN_LEVELS = new Set(['WARN', 'ERROR', 'FATAL'])
+const ERROR_LEVELS = new Set(['ERROR', 'FATAL'])
+
+export function parseLogHeader(line) {
+  if (line.startsWith('{')) {
+    try {
+      const entry = JSON.parse(line)
+      const raw = entry?.level ?? entry?.['log.level']
+      const level = typeof raw === 'string' ? raw.toUpperCase() : ''
+      return LOG_LEVELS.has(level) ? level : ''
+    } catch {
+      return ''
+    }
+  }
+  const match = LOG_TIMESTAMP_HEAD.exec(line)
+  if (!match) return ''
+  const levelMatch = LOG_LEVEL_HEAD.exec(match[1])
+  return levelMatch ? levelMatch[1] : ''
+}
+
+export function isLogContinuation(line) {
+  return !parseLogHeader(line)
+}
+
+export function matchesLogLevel(level, mode) {
+  if (mode === 'error') return ERROR_LEVELS.has(level)
+  if (mode === 'warn' || mode === true) return WARN_LEVELS.has(level)
+  return false
+}
+
+// Groups log lines into events so filtering by level keeps stack traces and
+// "Caused by" continuations attached to the header that produced them.
+export function groupLogEvents(lines) {
+  const events = []
+  let ambiguous = null
+  for (const line of lines) {
+    const level = parseLogHeader(line)
+    if (level) {
+      events.push({ level, lines: [line] })
+      ambiguous = null
+    } else if (events.length) {
+      events[events.length - 1].lines.push(line)
+      ambiguous = null
+    } else if (ambiguous) {
+      ambiguous.lines.push(line)
+    } else {
+      const word = LOG_LEVEL_WORD.exec(line)?.[1] ?? 'UNKNOWN'
+      ambiguous = { level: word, lines: [line] }
+      events.push(ambiguous)
+    }
+  }
+  return events
+}
+
+export function selectLogEvents(lines, levelMode = '') {
+  return levelMode ? groupLogEvents(lines).filter(event => matchesLogLevel(event.level, levelMode)) : []
+}
+
+export function filterLogLines(lines, levelMode = '', keyword = '') {
+  let result = levelMode ? selectLogEvents(lines, levelMode).flatMap(event => event.lines) : lines
+  if (keyword) {
+    const needle = keyword.toLowerCase()
+    result = result.filter(line => line.toLowerCase().includes(needle))
+  }
+  return result
+}

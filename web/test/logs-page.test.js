@@ -424,3 +424,51 @@ test('auto-wrap toggle sits before pause and is removed from the more menu', () 
   assert.doesNotMatch(page, /logs-more-check/)
   assert.doesNotMatch(page, /type="checkbox"\s*\/>自动换行/)
 })
+
+test('ERROR/WARN filtering cycles through warn, error-only and all while keeping stack traces', () => {
+  const lines = [
+    '2026-12-28 16:53:10.699 ERROR 35344 --- [scheduling-1] com.app.Job : 流程扫描归属任务执行失败',
+    'org.mybatis.spring.MyBatisSystemException: nested exception is org.apache.ibatis.exceptions.PersistenceException',
+    '### Cause: java.sql.SQLException',
+    '\tat com.app.ErrorTranslator.translate(ERROR.java:92) ~[classes!/:1.0]',
+    '2026-12-28 16:53:25.041 WARN 35344 --- [Thread-81] c.n.h.HttpClient : Start destroying common HttpClient',
+    '2026-12-28 16:53:26.000 INFO 35344 --- [main] c.app.App : Started App',
+  ]
+  const props = reactive({ groups: [{ name: 'g', services: [service('a')] }], request: async () => ({}) })
+  const page = componentState('LogsPage.vue', 'pane, display, displayCount, cycleLevelOnly, levelOnlyLabel, levelOnlyTitle', {
+    props,
+    window: { location: { search: '?app=a' } },
+  })
+  page.pane('a').lines = lines
+  assert.equal(page.levelOnlyLabel('a'), 'ERROR/WARN')
+  assert.equal(page.displayCount('a'), '6 行')
+
+  page.cycleLevelOnly('a')
+  assert.equal(page.pane('a').levelOnly, 'warn')
+  assert.deepEqual([...page.display('a')], lines.slice(0, 5))
+  assert.equal(page.displayCount('a'), '2 处异常 · 5 行')
+  assert.match(page.levelOnlyTitle('a'), /完整堆栈/)
+
+  page.cycleLevelOnly('a')
+  assert.equal(page.pane('a').levelOnly, 'error')
+  assert.equal(page.levelOnlyLabel('a'), '仅 ERROR')
+  assert.deepEqual([...page.display('a')], lines.slice(0, 4))
+  assert.equal(page.displayCount('a'), '1 处异常 · 4 行')
+  page.pane('a').filter = 'at com.app'
+  assert.deepEqual([...page.display('a')], [lines[3]])
+
+  page.pane('a').filter = ''
+  page.cycleLevelOnly('a')
+  assert.equal(page.pane('a').levelOnly, '')
+  assert.deepEqual([...page.display('a')], lines)
+})
+
+test('the level filter button cycles modes and reports anomaly count in the pane header', () => {
+  const page = readFileSync(new URL('../src/LogsPage.vue', import.meta.url), 'utf8')
+  const tools = page.match(/<div class="logs-pane-head-tools">([\s\S]*?)<\/div>/)[1]
+  const button = tools.match(/<Button[^>]*@click="cycleLevelOnly\(service\.id\)"[^>]*>\{\{ levelOnlyLabel\(service\.id\) \}\}<\/Button>/)
+  assert.ok(button, 'level filter button should cycle modes')
+  assert.match(button[0], /:aria-pressed="!!pane\(service\.id\)\.levelOnly"/)
+  assert.match(button[0], /:title="levelOnlyTitle\(service\.id\)"/)
+  assert.match(page, /\{\{ displayCount\(service\.id\) \}\}/)
+})
