@@ -542,17 +542,16 @@ func (m *Manager) UpdateService(ctx context.Context, id string, input ServiceUpd
 	return nil
 }
 
-func (m *Manager) DeleteServiceIfStopped(ctx context.Context, serviceID string, deleteFromStore func() error) error {
-	service, release, err := m.reserveService(serviceID)
+// DeleteServiceRegistration removes only the panel registration. It never stops
+// processes or touches application files, so even broken registrations whose
+// status is unknown (or running) can be deleted; only active tasks block removal.
+func (m *Manager) DeleteServiceRegistration(serviceID string, deleteFromStore func() error) error {
+	_, release, err := m.reserveService(serviceID)
 	if err != nil {
 		return err
 	}
 	defer release()
 
-	status := m.runner.Status(ctx, service)
-	if status.Status != "stopped" {
-		return fmt.Errorf("cannot delete service with status %q: %w", status.Status, ErrConflict)
-	}
 	if err := deleteFromStore(); err != nil {
 		return err
 	}

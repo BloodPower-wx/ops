@@ -237,14 +237,20 @@ func TestAuthenticatedGroupAndServiceCRUD(t *testing.T) {
 	waitForServiceJob(t, handler, cookie, start.Body.String())
 
 	writeStatusScript(t, script, "running")
-	if got := authenticatedRequest(t, handler, cookie, http.MethodDelete, "/api/services/new-svc"); got.Code != http.StatusConflict {
-		t.Fatalf("delete running service status = %d, want %d", got.Code, http.StatusConflict)
+	if got := authenticatedRequest(t, handler, cookie, http.MethodDelete, "/api/services/new-svc"); got.Code != http.StatusNoContent {
+		t.Fatalf("delete running service status = %d, want %d: %s", got.Code, http.StatusNoContent, got.Body.String())
+	}
+
+	// Broken registrations (e.g. wrong directory or invalid status script output) can
+	// still be deleted without probing their status again.
+	if created := authenticatedJSONRequest(t, handler, cookie, http.MethodPost, "/api/services", serviceBody); created.Code != http.StatusCreated {
+		t.Fatalf("recreate service status = %d, body = %s", created.Code, created.Body.String())
 	}
 	if err := os.WriteFile(script, []byte("#!/usr/bin/env bash\necho not-json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := authenticatedRequest(t, handler, cookie, http.MethodDelete, "/api/services/new-svc"); got.Code != http.StatusConflict {
-		t.Fatalf("delete unknown-status service status = %d, want %d", got.Code, http.StatusConflict)
+	if got := authenticatedRequest(t, handler, cookie, http.MethodDelete, "/api/services/new-svc"); got.Code != http.StatusNoContent {
+		t.Fatalf("delete unknown-status service status = %d, want %d: %s", got.Code, http.StatusNoContent, got.Body.String())
 	}
 	writeStatusScript(t, script, "stopped")
 	if got := authenticatedRequest(t, handler, cookie, http.MethodDelete, "/api/services/new-svc"); got.Code != http.StatusNoContent {

@@ -477,7 +477,7 @@ func (h *handler) useBuiltin(w http.ResponseWriter, r *http.Request) {
 func (h *handler) deleteService(w http.ResponseWriter, r *http.Request) {
 	h.inventoryMu.Lock()
 	defer h.inventoryMu.Unlock()
-	err := h.manager.DeleteServiceIfStopped(r.Context(), r.PathValue("id"), func() error {
+	err := h.manager.DeleteServiceRegistration(r.PathValue("id"), func() error {
 		return h.repository.DeleteService(r.PathValue("id"))
 	})
 	if err != nil {

@@ -44,11 +44,11 @@ test('isTerminalJobState keeps active jobs observable and recognizes completed o
   assert.equal(isTerminalJobState('failed'), true)
 })
 
-test('canDeleteService allows only stopped services without active jobs', () => {
-  assert.equal(canDeleteService({ status: 'stopped' }, false), true)
-  assert.equal(canDeleteService({ status: 'stopped' }, true), false)
-  assert.equal(canDeleteService({ status: 'running' }, false), false)
-  assert.equal(canDeleteService({ status: 'unknown' }, false), false)
+test('canDeleteService allows any status unless an active job is running', () => {
+  for (const status of ['stopped', 'running', 'unknown']) {
+    assert.equal(canDeleteService({ status }, false), true, `${status} without job`)
+    assert.equal(canDeleteService({ status }, true), false, `${status} with active job`)
+  }
 })
 
 test('serviceRegistrationPayload trims required fields and omits an empty rotation marker', () => {

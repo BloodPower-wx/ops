@@ -16,8 +16,10 @@ export function isTerminalJobState(status) {
   return ['succeeded', 'success', 'complete', 'completed', 'failed', 'canceled', 'monitor_error'].includes(status)
 }
 
-export function canDeleteService(service, hasActiveJob) {
-  return service.status === 'stopped' && !hasActiveJob
+export function canDeleteService(_service, hasActiveJob) {
+  // 只删除面板登记（不停进程、不删服务器文件），状态未知或运行中也允许删除；
+  // 有进行中任务时仍需等待，避免与启停、上传等操作竞争。
+  return !hasActiveJob
 }
 
 export function canRunAction(status, action, busy) {

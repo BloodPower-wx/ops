@@ -1404,11 +1404,11 @@ onBeforeUnmount(() => {
                           <template #default="{ afterClose }">
                             <DropdownMenuItem :disabled="isBusy(service.id)" @select="afterClose(() => openLaunchSettings(service))"><UiIcon name="settings" :size="14" />启动配置</DropdownMenuItem>
                             <DropdownMenuItem v-if="service.managementMode === 'script'" :disabled="isBusy(service.id)" @select="afterClose(() => askForAction('use-builtin', { scope: 'service', service }))"><UiIcon name="swap" :size="14" />切换为内置管理</DropdownMenuItem>
-                            <div class="dropdown-divider" role="separator"></div>
-                            <DropdownMenuItem destructive class="remove-menu-item" :disabled="!canRemoveService(service)"
-                              @select="afterClose(() => { if (canRemoveService(service)) askDeleteService(service) })"><UiIcon name="trash" :size="14" />移除登记</DropdownMenuItem>
                           </template>
                         </DropdownMenu>
+                        <Button class="delete-action" variant="destructive" size="sm" :disabled="!canRemoveService(service)"
+                          :title="canRemoveService(service) ? '删除面板中的应用登记（不停止进程、不删除服务器文件）' : '应用正在执行任务，请等待任务结束后再删除'"
+                          :aria-label="'删除 ' + service.name" @click="askDeleteService(service)"><UiIcon name="trash" :size="13" />删除</Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -1454,14 +1454,14 @@ onBeforeUnmount(() => {
             </span>
             <div class="min-w-0 flex-1">
               <DialogTitle class="text-lg font-semibold leading-6">
-                <template v-if="pendingAction.action === 'delete'">{{ pendingAction.scope === 'group' ? '删除空业务组？' : '移除应用登记？' }}</template>
+                <template v-if="pendingAction.action === 'delete'">{{ pendingAction.scope === 'group' ? '删除空业务组？' : '删除应用？' }}</template>
                 <template v-else-if="pendingAction.action === 'use-builtin'">切换为内置管理？</template>
                 <template v-else-if="pendingAction.action === 'restore-jar'">恢复上一版 JAR？</template>
                 <template v-else>{{ pendingAction.scope === 'group' ? '整组' : '' }}{{ actionLabel(pendingAction.action) }}确认</template>
               </DialogTitle>
               <DialogDescription class="mt-1.5 text-sm leading-relaxed text-muted-foreground">
                 <strong class="font-medium text-foreground">{{ pendingAction.scope === 'group' ? pendingAction.group.name : pendingAction.service.name }}</strong>
-                <template v-if="pendingAction.action === 'delete' && pendingAction.scope === 'service'"> 将从面板中移除，服务器上的 JAR、配置和日志文件会保留。</template>
+                <template v-if="pendingAction.action === 'delete' && pendingAction.scope === 'service'"> 将从面板中删除这条登记，服务器上的 JAR、配置和日志文件会保留，正在运行的进程也不会被停止。</template>
                 <template v-else-if="pendingAction.action === 'delete'"> 将从业务组列表移除。</template>
                 <template v-else-if="pendingAction.action === 'use-builtin'"> 将使用 <code>{{ pendingAction.service.appDir }}</code> 中的 JAR 和配置。切换无需重启。</template>
                 <template v-else-if="pendingAction.action === 'restore-jar'"> 将在校验备份后停止，恢复 <code>{{ pendingAction.jar.path }}</code> 并重新启动。</template>
@@ -1477,12 +1477,15 @@ onBeforeUnmount(() => {
           <code :title="pendingAction.jar.backup.sha256">{{ pendingAction.jar.backup.sha256.slice(0, 12) }}</code>
         </p>
         <p v-if="['stop', 'restart', 'restore-jar'].includes(pendingAction.action)" class="mt-3 rounded-md bg-warning-soft px-2.5 py-2 text-xs text-warning">当前运行的任务可能中断。</p>
+        <p v-if="pendingAction.action === 'delete' && pendingAction.scope === 'service'" class="mt-3 rounded-md bg-warning-soft px-2.5 py-2 text-xs text-warning">
+          {{ serviceState(pendingAction.service) === 'stopped' ? '删除后如需恢复管理，可用相同目录重新添加。' : '当前应用状态不是“已停止”（可能是运行中或状态未知），删除登记后进程若仍在运行会脱离面板管理，请先在服务器上确认处理，或用正确目录重新添加。' }}
+        </p>
         <p v-if="pendingAction.error" class="mt-3 text-sm text-destructive" role="alert">{{ pendingAction.error }}</p>
         <DialogFooter class="mt-5">
           <Button variant="outline" :disabled="submittingAction" @click="pendingAction = null">取消</Button>
           <Button :variant="['stop', 'delete', 'restore-jar'].includes(pendingAction.action) ? 'destructive' : 'default'"
             :disabled="submittingAction" @click="confirmAction">
-            {{ submittingAction ? '正在提交…' : pendingAction.action === 'delete' ? '确认移除' : pendingAction.action === 'restore-jar' ? '恢复并启动' : '确认' + actionLabel(pendingAction.action) }}
+            {{ submittingAction ? '正在提交…' : pendingAction.action === 'delete' ? '确认删除' : pendingAction.action === 'restore-jar' ? '恢复并启动' : '确认' + actionLabel(pendingAction.action) }}
           </Button>
         </DialogFooter>
         <Button variant="ghost" size="icon-sm" class="absolute right-4 top-4" aria-label="关闭确认框" :disabled="submittingAction" @click="pendingAction = null">

@@ -112,6 +112,40 @@ test('the row file link navigates to files and the row log link goes straight to
   assert.deepEqual(pushes, ['/logs?group=g1&app=worker', '/apps/order%20api/files'])
 })
 
+test('unknown and running registrations can be deleted via the red delete action unless busy', async () => {
+  const calls = []
+  const app = appState('askDeleteService, canRemoveService, confirmAction, jobs, pendingAction', {
+    fetch: async (path, options) => {
+      calls.push([path, options?.method ?? 'GET'])
+      if (options?.method === 'DELETE') return new Response(null, { status: 204 })
+      return Response.json({ groups: [] })
+    },
+  })
+
+  for (const status of ['stopped', 'running', 'unknown']) {
+    const service = { id: 'worker', name: '订单 API', status }
+    assert.equal(app.canRemoveService(service), true, `${status} should be removable`)
+    app.askDeleteService(service)
+    assert.equal(app.pendingAction.value.action, 'delete')
+    await app.confirmAction()
+    assert.equal(app.pendingAction.value, null)
+  }
+  assert.deepEqual(calls.filter(([, method]) => method === 'DELETE'), [
+    ['/api/services/worker', 'DELETE'],
+    ['/api/services/worker', 'DELETE'],
+    ['/api/services/worker', 'DELETE'],
+  ])
+
+  app.jobs.value.push(reactive({ id: 'job-9', status: 'running', targetIds: ['worker'] }))
+  assert.equal(app.canRemoveService({ id: 'worker', status: 'unknown' }), false)
+
+  const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+  assert.match(template, /class="delete-action" variant="destructive"[^>]*>/)
+  assert.ok(template.includes('>删除</Button>'))
+  assert.ok(template.includes('确认删除'))
+  assert.equal(template.includes('移除登记'), false)
+})
+
 test('the runtime dock remains available for lifecycle jobs while the log center menu item is merged into row logs', () => {
   const app = appState('openRuntimeDock, dockOpen, dockJobId, dockAppIds')
   app.openRuntimeDock(['api'], 'job-1')

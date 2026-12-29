@@ -202,6 +202,54 @@ func TestParallelRestartStartsAllServicesAfterReverseStop(t *testing.T) {
 	}
 }
 
+type unknownStatusRunner struct {
+	switchTestRunner
+	statusCalls int
+}
+
+func (r *unknownStatusRunner) Status(context.Context, Service) ServiceStatus {
+	r.statusCalls++
+	return ServiceStatus{Status: "unknown", StatusReason: "状态脚本执行失败"}
+}
+
+func TestDeleteServiceRegistrationSkipsStatusCheckAndRespectsReservation(t *testing.T) {
+	runner := &unknownStatusRunner{}
+	manager := NewManager(Config{
+		Groups: []Group{{ID: "g", Services: []string{"svc", "busy"}}},
+		Services: []Service{
+			{ID: "svc", GroupID: "g", Name: "svc", AppDir: "/srv/svc"},
+			{ID: "busy", GroupID: "g", Name: "busy", AppDir: "/srv/busy"},
+		},
+	}, runner)
+
+	_, release, err := manager.reserveService("busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyDeleted := false
+	err = manager.DeleteServiceRegistration("busy", func() error { busyDeleted = true; return nil })
+	if !errors.Is(err, ErrConflict) || busyDeleted {
+		t.Fatalf("reserved delete err = %v, deleted = %v, want conflict without deletion", err, busyDeleted)
+	}
+	release()
+
+	for _, id := range []string{"busy", "svc"} {
+		called := false
+		if err := manager.DeleteServiceRegistration(id, func() error { called = true; return nil }); err != nil {
+			t.Fatalf("delete %s: %v", id, err)
+		}
+		if !called {
+			t.Fatalf("store callback for %s not called", id)
+		}
+		if _, exists := manager.Service(id); exists {
+			t.Fatalf("service %s still present after deletion", id)
+		}
+	}
+	if runner.statusCalls != 0 {
+		t.Fatalf("status script called %d times during deletion, want 0", runner.statusCalls)
+	}
+}
+
 func testManager(t *testing.T, failAt string) (*Manager, string) {
 	t.Helper()
 	dir := t.TempDir()
