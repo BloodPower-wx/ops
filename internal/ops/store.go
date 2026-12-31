@@ -137,10 +137,10 @@ func (r *Repository) migrate() error {
 	if err := r.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read SQLite schema version: %w", err)
 	}
-	if version > 10 {
-		return fmt.Errorf("database schema version %d is newer than supported version 10", version)
+	if version > 11 {
+		return fmt.Errorf("database schema version %d is newer than supported version 11", version)
 	}
-	if version == 10 {
+	if version == 11 {
 		return nil
 	}
 	tx, err := r.db.Begin()

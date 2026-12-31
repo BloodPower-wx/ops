@@ -27,8 +27,8 @@ func TestRepositoryMigratesAndLoadsEmptyInventory(t *testing.T) {
 	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 10 {
-		t.Fatalf("schema version = %d, want 10", version)
+	if version != 11 {
+		t.Fatalf("schema version = %d, want 11", version)
 	}
 	var foreignKeys int
 	if err := repository.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
@@ -186,6 +186,48 @@ func TestRepositoryUpgradesV7AddsAccessURL(t *testing.T) {
 	}
 	if err := reopened.UpdateService("s", ServiceUpdate{Name: "S", GroupID: "g", AppDir: "/srv/s", Log: "/srv/s/app.log", Port: "8080", AccessURL: "http://example.com:8080"}); err != nil {
 		t.Fatalf("save access URL after v7 upgrade: %v", err)
+	}
+}
+
+func TestRepositoryUpgradesV10AddsFrontendAccessURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inventory.db")
+	repository, err := OpenRepository(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.CreateGroup(GroupInput{ID: "g", Name: "G"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "s", GroupID: "g", Name: "S", AppDir: "/srv/s", Log: "/srv/s/app.log"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.UpsertFrontendServiceSetting("s", "", false); err != nil {
+		t.Fatal(err)
+	}
+	// 还原为 v10 表结构（缺少 access_url 列），模拟旧版本升级场景。
+	if _, err := repository.db.Exec(`ALTER TABLE frontend_targets DROP COLUMN access_url; ALTER TABLE frontend_service_settings DROP COLUMN access_url; PRAGMA user_version = 10`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenRepository(path)
+	if err != nil {
+		t.Fatalf("upgrade from v10 failed: %v", err)
+	}
+	defer reopened.Close()
+	var version int
+	if err := reopened.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
+		t.Fatalf("schema version = %d, err = %v, want 11", version, err)
+	}
+	if _, err := reopened.ListFrontendServiceSettings(); err != nil {
+		t.Fatalf("list settings after v10 upgrade: %v", err)
+	}
+	if _, err := reopened.ListFrontendTargets(); err != nil {
+		t.Fatalf("list targets after v10 upgrade: %v", err)
+	}
+	if _, err := reopened.UpsertFrontendServiceSetting("s", "", false, "http://example.com:8080"); err != nil {
+		t.Fatalf("save access URL after v10 upgrade: %v", err)
 	}
 }
 
