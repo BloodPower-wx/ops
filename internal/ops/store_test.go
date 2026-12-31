@@ -144,8 +144,8 @@ func TestRepositoryUpgradesV1WithoutLosingServices(t *testing.T) {
 	}
 	defer repository.Close()
 	var version int
-	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 10 {
-		t.Fatalf("schema version = %d, err = %v, want 10", version, err)
+	if err := repository.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
+		t.Fatalf("schema version = %d, err = %v, want 11", version, err)
 	}
 	inventory, err := repository.Inventory()
 	if err != nil || len(inventory.Services) != 2 {

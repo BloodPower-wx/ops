@@ -4,7 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { computed, nextTick, reactive, ref, shallowRef } from 'vue'
 import { flattenTree } from '../src/fileTree.js'
-import { formatBytes } from '../src/domain.js'
+import { accessUrlLabel, cleanAccessUrl, formatBytes } from '../src/domain.js'
 
 const read = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 const flush = () => new Promise(resolve => setTimeout(resolve, 10))
@@ -57,8 +57,10 @@ function deployPage({ onUpload, request, confirm } = {}) {
     excludedTargets, excludedChoiceId, editingTarget, toggleAddForm, openAddForm, closeForm, openEditForm, removeServiceFromList,
     showUploadModal, showBackupsModal, importOpen, exportBusy, transferNotice, transferError, openUploadModal, openBackupsModal,
     closeUploadModal, closeBackupsModal, openImportModal, onTransferImported, exportFrontendJSON,
+    accessUrlEditingId, accessUrlInput, accessUrlError, accessUrlSaving, accessUrlNotice,
+    startEditAccessUrl, cancelEditAccessUrl, saveAccessUrl,
   })`, {
-    computed, nextTick, ref, shallowRef, AbortController, formatBytes,
+    computed, nextTick, ref, shallowRef, AbortController, formatBytes, cleanAccessUrl, accessUrlLabel,
     defineProps: () => ({
       request: async (path, options = {}) => {
         const method = options.method ?? 'GET'
@@ -771,7 +773,7 @@ test('编辑手动项目可改名和改目录（排除自身冲突），删除�
   assert.equal(page.showAdd.value, false)
   assert.equal(page.addError.value, '')
   const put = calls.find(([, m]) => m === 'PUT')
-  assert.deepEqual(JSON.parse(put[2]), { name: '新名称', dir: '/data/new-site/dist' })
+  assert.deepEqual(JSON.parse(put[2]), { name: '新名称', dir: '/data/new-site/dist', accessUrl: '' })
   assert.equal(page.targets.value[0].dir, '/data/new-site/dist')
   assert.equal(page.info.value.dir, '/data/new-site/dist')
 
@@ -808,7 +810,7 @@ test('内置项目可编辑目录、移出列表并在新增项目中恢复', as
   page.openEditForm(page.targets.value[0])
   page.addDraft.value.dir = '/data/www/fe/dist'
   await page.createCustomTarget()
-  assert.deepEqual(settingsCalls.at(-1), { dir: '/data/www/fe/dist' })
+  assert.deepEqual(settingsCalls.at(-1), { dir: '/data/www/fe/dist', accessUrl: '' })
   assert.equal(page.targets.value[0].dir, '/data/www/fe/dist')
   assert.equal(page.targets.value[0].dirCustomized, true)
   assert.equal(page.info.value.dir, '/data/www/fe/dist')
@@ -817,7 +819,7 @@ test('内置项目可编辑目录、移出列表并在新增项目中恢复', as
   page.openEditForm(page.targets.value[0])
   page.addDraft.value.dir = ''
   await page.createCustomTarget()
-  assert.deepEqual(settingsCalls.at(-1), { dir: '' })
+  assert.deepEqual(settingsCalls.at(-1), { dir: '', accessUrl: '' })
   assert.equal(page.targets.value[0].dir, baseDir)
   assert.equal(page.targets.value[0].dirCustomized, false)
 
@@ -1034,4 +1036,102 @@ test('前端在线文件编辑放弃未保存修改需要确认', async () => {
   allow = true
   dialog.page.resetDraft()
   assert.equal(dialog.page.draft.value, 'let a=1')
+})
+
+test('前端项目表格包含可为空的访问地址列及行内编辑入口', () => {
+  const source = read('FrontendDeployPage.vue')
+  assert.match(source, /<th class="col-access">访问地址<\/th>/)
+  assert.match(source, /colspan="6" class="frontend-table-empty"/)
+  assert.match(source, /class="frontend-access-cell" @click\.stop/)
+  assert.match(source, /accessUrlLabel\(target\.accessUrl\)/)
+  assert.match(source, /placeholder="http:\/\/ 或 https:\/\//)
+  assert.match(source, /id="frontend-custom-access-url"/)
+  const css = read('style.css')
+  assert.match(css, /\.frontend-table \.col-access \{ width: 17%; \}/)
+})
+
+test('行内保存访问地址支持新增、清空与格式校验', async () => {
+  const calls = []
+  let targets = [
+    { kind: 'service', targetId: 'app', serviceId: 'app', name: 'App', dir: '/srv/app/front/dist', accessUrl: '' },
+    { kind: 'custom', targetId: 'ft_1', customId: 'ft_1', name: '站点', dir: '/data/site/dist', accessUrl: 'http://old.example.com' },
+  ]
+  const { page, loaded } = deployPage({
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (path === '/api/frontend/targets') return { targets: targets.map(t => ({ ...t })), excluded: [], maxUploadBytes: 200 << 20 }
+      if (method === 'PUT') {
+        calls.push([path, JSON.parse(options.body)])
+        if (path === '/api/services/app/frontend/settings') {
+          targets = targets.map(t => t.targetId === 'app' ? { ...t, accessUrl: JSON.parse(options.body).accessUrl } : t)
+          return { serviceId: 'app', accessUrl: JSON.parse(options.body).accessUrl }
+        }
+        if (path === '/api/frontend/custom/ft_1') {
+          const body = JSON.parse(options.body)
+          targets = targets.map(t => t.targetId === 'ft_1' ? { ...t, accessUrl: body.accessUrl } : t)
+          return { ...targets[1] }
+        }
+      }
+      throw new Error('unexpected ' + method + ' ' + path)
+    },
+  })
+  await loaded
+
+  page.startEditAccessUrl(page.targets.value[0])
+  assert.equal(page.accessUrlEditingId.value, 'app')
+  page.accessUrlInput.value = 'not-a-url'
+  await page.saveAccessUrl(page.targets.value[0])
+  assert.equal(page.accessUrlEditingId.value, 'app')
+  assert.match(page.accessUrlError.value, /http:\/\//)
+  assert.equal(calls.length, 0)
+
+  page.accessUrlInput.value = ' http://192.168.1.10:8080/admin '
+  await page.saveAccessUrl(page.targets.value[0])
+  assert.deepEqual(calls.at(-1), ['/api/services/app/frontend/settings', { accessUrl: 'http://192.168.1.10:8080/admin' }])
+  assert.equal(page.targets.value[0].accessUrl, 'http://192.168.1.10:8080/admin')
+  assert.equal(page.accessUrlEditingId.value, '')
+
+  // 允许清空访问地址。
+  page.startEditAccessUrl(page.targets.value[0])
+  page.accessUrlInput.value = ''
+  await page.saveAccessUrl(page.targets.value[0])
+  assert.deepEqual(calls.at(-1), ['/api/services/app/frontend/settings', { accessUrl: '' }])
+  assert.equal(page.targets.value[0].accessUrl, '')
+
+  // 手动项目通过原有 PUT 接口保存访问地址，不改动名称与目录。
+  page.startEditAccessUrl(page.targets.value[1])
+  page.accessUrlInput.value = 'https://site.example.com/'
+  await page.saveAccessUrl(page.targets.value[1])
+  assert.deepEqual(calls.at(-1), ['/api/frontend/custom/ft_1', { name: '站点', dir: '/data/site/dist', accessUrl: 'https://site.example.com/' }])
+  assert.equal(page.targets.value[1].accessUrl, 'https://site.example.com/')
+})
+
+test('新增与编辑表单可填写可选访问地址', async () => {
+  const calls = []
+  let created = null
+  const { page, loaded } = deployPage({
+    request: async (path, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (path === '/api/frontend/targets') return { targets: created ? [created] : [], excluded: [], maxUploadBytes: 200 << 20 }
+      if (path === '/api/frontend/custom' && method === 'POST') {
+        calls.push(JSON.parse(options.body))
+        created = { kind: 'custom', ...JSON.parse(options.body), targetId: 'ft_2', customId: 'ft_2', distExists: false }
+        return created
+      }
+      throw new Error('unexpected ' + method + ' ' + path)
+    },
+  })
+  await loaded
+  page.openAddForm()
+  page.addDraft.value = { name: '后台', dir: '/data/admin/dist', accessUrl: 'javascript:alert(1)' }
+  await page.createCustomTarget()
+  assert.equal(page.showAdd.value, true)
+  assert.match(page.addError.value, /http:\/\//)
+  assert.equal(calls.length, 0)
+
+  page.addDraft.value.accessUrl = 'https://admin.example.com'
+  await page.createCustomTarget()
+  assert.deepEqual(calls[0], { name: '后台', dir: '/data/admin/dist', accessUrl: 'https://admin.example.com' })
+  assert.equal(page.showAdd.value, false)
+  assert.equal(page.targets.value[0].accessUrl, 'https://admin.example.com')
 })

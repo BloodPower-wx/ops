@@ -120,3 +120,55 @@ func TestRepositoryUpdateFrontendTargetAndServiceSettings(t *testing.T) {
 		t.Fatalf("settings after service delete = %#v, want cascade empty (%v)", settings, err)
 	}
 }
+
+func TestRepositoryFrontendAccessUrl(t *testing.T) {
+	repository, err := OpenRepository(filepath.Join(t.TempDir(), "inventory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+
+	if _, err := repository.CreateFrontendTarget(FrontendTargetInput{
+		Name: "非法地址", Dir: "/data/www/bad", AccessURL: "javascript:alert(1)",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid access URL error = %v, want ErrInvalidInput", err)
+	}
+	target, err := repository.CreateFrontendTarget(FrontendTargetInput{
+		Name: " 站点 ", Dir: "/data/www/site", AccessURL: " http://192.168.1.10:8080/admin ",
+	})
+	if err != nil || target.AccessURL != "http://192.168.1.10:8080/admin" {
+		t.Fatalf("CreateFrontendTarget() = %#v, %v", target, err)
+	}
+	list, err := repository.ListFrontendTargets()
+	if err != nil || len(list) != 1 || list[0].AccessURL != target.AccessURL {
+		t.Fatalf("ListFrontendTargets() = %#v, %v", list, err)
+	}
+	updated, err := repository.UpdateFrontendTarget(target.ID, FrontendTargetInput{Name: target.Name, Dir: target.Dir, AccessURL: ""})
+	if err != nil || updated.AccessURL != "" {
+		t.Fatalf("clear access URL = %#v, %v", updated, err)
+	}
+
+	if err := repository.CreateGroup(GroupInput{ID: "g", Name: "G"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.CreateService(ServiceInput{ID: "svc-1", GroupID: "g", Name: "S", AppDir: "/srv/s", Log: "/srv/s/app.log"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.UpsertFrontendServiceSetting("svc-1", "", false, "https://front.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := repository.ListFrontendServiceSettings()
+	if err != nil || settings["svc-1"].AccessURL != "https://front.example.com" || settings["svc-1"].Dir != "" {
+		t.Fatalf("settings with access URL = %#v, %v", settings, err)
+	}
+	if _, err := repository.UpsertFrontendServiceSetting("svc-1", "", false); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = repository.ListFrontendServiceSettings()
+	if err != nil || len(settings) != 0 {
+		t.Fatalf("settings after clearing access URL = %#v, %v", settings, err)
+	}
+	if _, err := repository.UpsertFrontendServiceSetting("svc-1", "", false, "ftp://bad.example.com"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid service access URL error = %v, want ErrInvalidInput", err)
+	}
+}

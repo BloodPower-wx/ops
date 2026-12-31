@@ -62,6 +62,7 @@ type frontendTargetSummary struct {
 	AppDir        string     `json:"appDir,omitempty"`
 	Dir           string     `json:"dir"`
 	DirCustomized bool       `json:"dirCustomized,omitempty"`
+	AccessURL     string     `json:"accessUrl,omitempty"`
 	RelativePath  string     `json:"relativePath,omitempty"`
 	DistExists    bool       `json:"distExists"`
 	DistModified  *time.Time `json:"distModified,omitempty"`
@@ -172,11 +173,12 @@ func (h *handler) effectiveServiceDirAndDisplay(service ops.Service) (string, st
 
 func customFrontendSummary(target ops.FrontendTarget) frontendTargetSummary {
 	summary := frontendTargetSummary{
-		Kind:     "custom",
-		TargetID: target.ID,
-		CustomID: target.ID,
-		Name:     target.Name,
-		Dir:      target.Dir,
+		Kind:      "custom",
+		TargetID:  target.ID,
+		CustomID:  target.ID,
+		Name:      target.Name,
+		Dir:       target.Dir,
+		AccessURL: target.AccessURL,
 	}
 	applyFrontendDistState(&summary)
 	return summary
@@ -197,9 +199,12 @@ func (h *handler) frontendTargets(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			summary := frontendSummary(service, group.ID, group.Name, effectiveServiceFrontendDir(service, settings))
-			if setting, ok := settings[service.ID]; ok && setting.Hidden {
-				excluded = append(excluded, summary)
-				continue
+			if setting, ok := settings[service.ID]; ok {
+				summary.AccessURL = setting.AccessURL
+				if setting.Hidden {
+					excluded = append(excluded, summary)
+					continue
+				}
 			}
 			targets = append(targets, summary)
 		}
@@ -240,7 +245,9 @@ func (h *handler) frontendInfo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取前端目录设置失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, h.buildFrontendInfo(frontendSummary(service, service.GroupID, groupName, effectiveServiceFrontendDir(service, settings))))
+	summary := frontendSummary(service, service.GroupID, groupName, effectiveServiceFrontendDir(service, settings))
+	summary.AccessURL = settings[service.ID].AccessURL
+	writeJSON(w, http.StatusOK, h.buildFrontendInfo(summary))
 }
 
 func (h *handler) buildFrontendInfo(summary frontendTargetSummary) frontendTargetInfo {

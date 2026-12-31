@@ -1,10 +1,10 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import OpsDialog from './OpsDialog.vue'
 import UiIcon from './UiIcon.vue'
 import FrontendFilesDialog from './FrontendFilesDialog.vue'
 import FrontendTransferDialog from './FrontendTransferDialog.vue'
-import { formatBytes } from './domain.js'
+import { accessUrlLabel, cleanAccessUrl, formatBytes } from './domain.js'
 
 const props = defineProps({ request: { type: Function, required: true } })
 const emit = defineEmits(['uploading-change', 'unauthorized'])
@@ -36,7 +36,13 @@ const result = ref(null)
 const showAdd = ref(false)
 const addBusy = ref(false)
 const addError = ref('')
-const addDraft = ref({ name: '', dir: '' })
+const addDraft = ref({ name: '', dir: '', accessUrl: '' })
+const accessUrlEditingId = ref('')
+const accessUrlInput = ref('')
+const accessUrlError = ref('')
+const accessUrlSaving = ref(false)
+const accessUrlNotice = ref('')
+let accessUrlField = null
 const deleteBusy = ref(false)
 const deleteTargetId = ref('')
 const deleteError = ref('')
@@ -78,7 +84,7 @@ const filteredTargets = computed(() => {
   return targets.value.filter(target => {
     if (kindFilter.value !== 'all' && target.kind !== kindFilter.value) return false
     if (!query) return true
-    return [target.name, target.serviceName, target.groupName, target.dir]
+    return [target.name, target.serviceName, target.groupName, target.dir, target.accessUrl]
       .filter(Boolean).some(value => String(value).toLowerCase().includes(query))
   })
 })
@@ -184,6 +190,10 @@ async function loadTargets({ quiet = false, reportError = false } = {}) {
     if (unmounted || controller.signal.aborted || reqId !== targetRequestId) return false
     const list = Array.isArray(data?.targets) ? data.targets : []
     targets.value = list
+    if (accessUrlEditingId.value && !list.some(target => target.targetId === accessUrlEditingId.value)) {
+      accessUrlEditingId.value = ''
+      accessUrlError.value = ''
+    }
     excludedTargets.value = Array.isArray(data?.excluded) ? data.excluded : []
     if (!excludedTargets.value.some(item => item.targetId === excludedChoiceId.value)) {
       excludedChoiceId.value = ''
@@ -439,21 +449,22 @@ function defaultDirFor(target) {
   return target.appDir.replace(/\/+$/, '') + '/front/dist'
 }
 
-const formBaseline = ref({ name: '', dir: '', choice: '' })
+const formBaseline = ref({ name: '', dir: '', choice: '', accessUrl: '' })
 
 function isFormDirty() {
   return addDraft.value.name !== formBaseline.value.name ||
     addDraft.value.dir !== formBaseline.value.dir ||
+    addDraft.value.accessUrl !== formBaseline.value.accessUrl ||
     excludedChoiceId.value !== formBaseline.value.choice
 }
 
 function resetForm() {
   showAdd.value = false
   editingTarget.value = null
-  addDraft.value = { name: '', dir: '' }
+  addDraft.value = { name: '', dir: '', accessUrl: '' }
   excludedChoiceId.value = ''
   addError.value = ''
-  formBaseline.value = { name: '', dir: '', choice: '' }
+  formBaseline.value = { name: '', dir: '', choice: '', accessUrl: '' }
 }
 
 // closeForm 处理用户主动关闭：有未保存输入时先确认，避免误点遮罩/ESC 丢失内容；程序内部重置请用 resetForm。
@@ -478,10 +489,71 @@ function openEditForm(target) {
   if (!target || pageBusy.value || deleteBusy.value || addBusy.value) return
   editingTarget.value = target
   excludedChoiceId.value = ''
-  addDraft.value = { name: target.name, dir: target.dir }
-  formBaseline.value = { name: target.name, dir: target.dir, choice: '' }
+  const accessUrl = target.accessUrl ?? ''
+  addDraft.value = { name: target.name, dir: target.dir, accessUrl }
+  formBaseline.value = { name: target.name, dir: target.dir, choice: '', accessUrl }
   addError.value = ''
   showAdd.value = true
+}
+
+function startEditAccessUrl(target) {
+  if (!target || pageBusy.value || deleteBusy.value || addBusy.value) return
+  accessUrlEditingId.value = target.targetId
+  accessUrlInput.value = target.accessUrl ?? ''
+  accessUrlError.value = ''
+  accessUrlNotice.value = ''
+  void nextTick(() => accessUrlField?.focus())
+}
+
+function cancelEditAccessUrl() {
+  if (accessUrlSaving.value) return
+  accessUrlEditingId.value = ''
+  accessUrlError.value = ''
+}
+
+async function saveAccessUrl(target) {
+  if (accessUrlSaving.value || !target) return
+  let value
+  try {
+    value = cleanAccessUrl(accessUrlInput.value)
+  } catch (cause) {
+    accessUrlError.value = cause?.message || '访问地址格式不正确。'
+    void nextTick(() => accessUrlField?.focus())
+    return
+  }
+  if (value === (target.accessUrl ?? '')) {
+    cancelEditAccessUrl()
+    return
+  }
+  accessUrlSaving.value = true
+  accessUrlError.value = ''
+  try {
+    if (target.kind === 'custom') {
+      await props.request(`/api/frontend/custom/${encodeURIComponent(target.targetId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ name: target.name, dir: target.dir, accessUrl: value }),
+      })
+    } else {
+      await props.request(`/api/services/${encodeURIComponent(target.serviceId || target.targetId)}/frontend/settings`, {
+        method: 'PUT',
+        body: JSON.stringify({ accessUrl: value }),
+      })
+    }
+    if (unmounted) return
+    const current = targets.value.find(item => item.targetId === target.targetId)
+    if (current) current.accessUrl = value
+    accessUrlEditingId.value = ''
+    accessUrlError.value = ''
+    accessUrlNotice.value = value ? `已保存「${target.name}」的访问地址。` : `已清除「${target.name}」的访问地址。`
+    if (selectedId.value === target.targetId) {
+      await loadInfo({ quiet: true })
+      if (unmounted) return
+    }
+  } catch (cause) {
+    if (!unmounted) accessUrlError.value = cause?.message || '保存访问地址失败，请稍后重试。'
+  } finally {
+    accessUrlSaving.value = false
+  }
 }
 
 // 非空且缺少 index.html 的已有目录触发 409 non_dist_dir 时，先让用户二次确认再带 confirmNonDist 重试一次。
@@ -537,13 +609,20 @@ async function createCustomTarget() {
     if (!dir) { addError.value = '请填写服务器上的绝对目录，例如 /data/www/admin/dist。'; return }
   }
   if (dir && !dir.startsWith('/')) { addError.value = '服务器目录需填写以 / 开头的绝对路径，例如 /data/www/admin/dist。'; return }
+  let accessUrl
+  try {
+    accessUrl = cleanAccessUrl(addDraft.value.accessUrl)
+  } catch (cause) {
+    addError.value = cause?.message || '访问地址格式不正确。'
+    return
+  }
   addBusy.value = true
   addError.value = ''
   try {
     if (editing?.kind === 'custom') {
       await requestWithNonDistConfirm(confirmNonDist => props.request(`/api/frontend/custom/${encodeURIComponent(editing.targetId)}`, {
         method: 'PUT',
-        body: JSON.stringify(confirmNonDist ? { name, dir, confirmNonDist: true } : { name, dir }),
+        body: JSON.stringify(confirmNonDist ? { name, dir, accessUrl, confirmNonDist: true } : { name, dir, accessUrl }),
       }))
       if (unmounted) return
       resetForm()
@@ -552,7 +631,7 @@ async function createCustomTarget() {
     } else if (isServiceEdit) {
       await requestWithNonDistConfirm(confirmNonDist => props.request(`/api/services/${encodeURIComponent(editing.serviceId || editing.targetId)}/frontend/settings`, {
         method: 'PUT',
-        body: JSON.stringify(confirmNonDist ? { dir, confirmNonDist: true } : { dir }),
+        body: JSON.stringify(confirmNonDist ? { dir, accessUrl, confirmNonDist: true } : { dir, accessUrl }),
       }))
       if (unmounted) return
       resetForm()
@@ -561,7 +640,7 @@ async function createCustomTarget() {
     } else {
       const created = await requestWithNonDistConfirm(confirmNonDist => props.request('/api/frontend/custom', {
         method: 'POST',
-        body: JSON.stringify(confirmNonDist ? { name, dir, confirmNonDist: true } : { name, dir }),
+        body: JSON.stringify(confirmNonDist ? { name, dir, accessUrl, confirmNonDist: true } : { name, dir, accessUrl }),
       }))
       if (unmounted) return
       resetForm()
@@ -747,7 +826,7 @@ onBeforeUnmount(() => {
           <p>点行或「上传更新」打开上传弹窗；「历史版本」弹窗内可一键还原；「文件」查看或修改目录内文件。纯后端等不需要的项目可「移出」。</p>
         </div>
         <div class="frontend-panel-actions">
-          <input v-model="keyword" class="frontend-search" type="search" placeholder="搜索名称、分组或目录" aria-label="搜索前端项目" />
+          <input v-model="keyword" class="frontend-search" type="search" placeholder="搜索名称、分组、目录或访问地址" aria-label="搜索前端项目" />
           <select v-model="kindFilter" class="frontend-kind-filter" aria-label="按类型筛选前端项目">
             <option value="all">全部类型</option>
             <option value="service">内置应用</option>
@@ -775,6 +854,10 @@ onBeforeUnmount(() => {
         <span>{{ transferError }}</span>
         <button class="notice-action" type="button" @click="transferError = ''">关闭</button>
       </div>
+      <div v-if="accessUrlNotice" class="notice notice-success" role="status">
+        <span>{{ accessUrlNotice }}</span>
+        <button class="notice-action" type="button" @click="accessUrlNotice = ''">关闭</button>
+      </div>
 
       <p v-if="loading" class="frontend-status-text" role="status">正在读取前端项目列表…</p>
       <template v-else>
@@ -786,12 +869,13 @@ onBeforeUnmount(() => {
                 <th class="col-kind">类型</th>
                 <th class="col-dir">发布目录</th>
                 <th class="col-state">发布状态</th>
+                <th class="col-access">访问地址</th>
                 <th class="col-ops">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="!filteredTargets.length">
-                <td colspan="5" class="frontend-table-empty">
+                <td colspan="6" class="frontend-table-empty">
                   没有匹配的前端项目。<button class="button button-plain button-small" type="button" @click="clearFilters">清除筛选</button>
                 </td>
               </tr>
@@ -810,12 +894,31 @@ onBeforeUnmount(() => {
                     </template>
                     <span v-else class="frontend-state-none">尚未发布</span>
                   </td>
+                  <td class="frontend-access-cell" @click.stop>
+                    <div v-if="accessUrlEditingId === target.targetId" class="access-url-editor">
+                      <div class="access-url-editor-row">
+                        <input :ref="el => { accessUrlField = el }" v-model="accessUrlInput" type="url" class="access-url-input"
+                          placeholder="http:// 或 https://" autocomplete="off" aria-label="访问地址" :disabled="accessUrlSaving"
+                          @keydown.enter.prevent="saveAccessUrl(target)" @keydown.esc.prevent="cancelEditAccessUrl" />
+                        <button class="frontend-access-icon-button is-save" type="button" :disabled="accessUrlSaving" title="保存访问地址" aria-label="保存访问地址" @click="saveAccessUrl(target)"><UiIcon name="check" :size="14" /></button>
+                        <button class="frontend-access-icon-button" type="button" :disabled="accessUrlSaving" title="取消" aria-label="取消编辑访问地址" @click="cancelEditAccessUrl"><UiIcon name="close" :size="14" /></button>
+                      </div>
+                      <small v-if="accessUrlError" class="access-url-error" role="alert">{{ accessUrlError }}</small>
+                    </div>
+                    <div v-else-if="target.accessUrl" class="access-url-display">
+                      <a class="access-url-link" :href="target.accessUrl" target="_blank" rel="noopener noreferrer" :title="target.accessUrl + '（新标签页打开）'">
+                        <UiIcon name="external" :size="13" /><span>{{ accessUrlLabel(target.accessUrl) }}</span>
+                      </a>
+                      <button class="frontend-access-icon-button frontend-access-edit" type="button" :disabled="pageBusy || deleteBusy || addBusy" :title="'修改 ' + target.name + ' 的访问地址'" :aria-label="'修改 ' + target.name + ' 的访问地址'" @click="startEditAccessUrl(target)"><UiIcon name="edit" :size="13" /></button>
+                    </div>
+                    <button v-else class="frontend-access-add" type="button" :disabled="pageBusy || deleteBusy || addBusy" :aria-label="'添加 ' + target.name + ' 的访问地址'" @click="startEditAccessUrl(target)"><UiIcon name="plus" :size="13" />添加链接</button>
+                  </td>
                   <td @click.stop>
                     <div class="frontend-row-actions">
                       <button class="button button-primary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="openUploadModal(target)">上传更新</button>
                       <button class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="openBackupsModal(target)">历史版本</button>
                       <button class="button button-secondary button-small" type="button" :disabled="deleteBusy" :title="'查看或修改 ' + target.dir + ' 下的文件'" @click="openFiles(target)">文件</button>
-                      <button class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" title="编辑名称和发布目录" @click="openEditForm(target)">编辑</button>
+                      <button class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" title="编辑名称、发布目录和访问地址" @click="openEditForm(target)">编辑</button>
                       <button v-if="target.kind === 'custom'" class="button button-secondary button-small" type="button" :disabled="pageBusy || deleteBusy || addBusy" @click="deleteCustomTarget(target)">
                         {{ deleteTargetId === target.targetId ? '删除中…' : '删除' }}
                       </button>
@@ -954,12 +1057,14 @@ onBeforeUnmount(() => {
             </template>
             <label for="frontend-custom-dir">发布目录</label>
             <input id="frontend-custom-dir" v-model="addDraft.dir" type="text" :placeholder="editingTarget?.kind === 'service' ? defaultDirFor(editingTarget) : '/data/www/admin/dist'" spellcheck="false" :disabled="addBusy || pageBusy" />
+            <label for="frontend-custom-access-url">访问地址</label>
+            <input id="frontend-custom-access-url" v-model="addDraft.accessUrl" type="url" placeholder="例如：http://192.168.1.10:8080/admin" autocomplete="off" :disabled="addBusy || pageBusy" />
           </div>
           <template v-if="editingTarget?.kind === 'service'">
-            <p class="field-hint">修改后上传 ZIP、文件浏览和历史版本还原都会使用该目录；也可直接清空目录框后保存恢复默认。</p>
+            <p class="field-hint">修改后上传 ZIP、文件浏览和历史版本还原都会使用该目录；也可直接清空目录框后保存恢复默认。访问地址可留空，填写后可在项目列表中直接打开。</p>
             <div><button class="button button-plain button-small" type="button" :disabled="addBusy" @click="addDraft.dir = defaultDirFor(editingTarget)">恢复默认目录（{{ defaultDirFor(editingTarget) }}）</button></div>
           </template>
-          <p v-else-if="!excludedChoiceId || editingTarget" class="field-hint">名称 1–64 个字符；目录须为至少两级的绝对路径且上级目录已存在。不能选系统目录、应用目录或其上级、脚本目录、面板/数据库目录，也不能与已有前端目录重叠。</p>
+          <p v-else-if="!excludedChoiceId || editingTarget" class="field-hint">名称 1–64 个字符；目录须为至少两级的绝对路径且上级目录已存在。不能选系统目录、应用目录或其上级、脚本目录、面板/数据库目录，也不能与已有前端目录重叠。访问地址可留空。</p>
           <p v-if="excludedChoiceId && !editingTarget" class="field-hint">恢复后该项目会重新出现在前端项目列表中，默认使用上次设置的发布目录（如需调整可先恢复再点「编辑」）。</p>
           <p v-if="addError" class="notice notice-error" role="alert"><span>{{ addError }}</span></p>
           <div class="frontend-form-actions">

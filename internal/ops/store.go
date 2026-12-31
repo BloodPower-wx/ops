@@ -229,7 +229,13 @@ func (r *Repository) migrate() error {
 			updated_at INTEGER NOT NULL
 		)`)
 	}
-	statements = append(statements, `PRAGMA user_version = 10`)
+	if version < 11 {
+		statements = append(statements,
+			`ALTER TABLE frontend_targets ADD COLUMN access_url TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE frontend_service_settings ADD COLUMN access_url TEXT NOT NULL DEFAULT ''`,
+		)
+	}
+	statements = append(statements, `PRAGMA user_version = 11`)
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("apply database migration: %w", err)
@@ -702,8 +708,12 @@ func validateServiceInput(input ServiceInput) error {
 	return validateLogSettings(LogSettings{Log: input.Log, RotationMarker: input.RotationMarker})
 }
 
-// cleanAccessURL trims and validates an optional browser-accessible link.
+// CleanAccessURL trims and validates an optional browser-accessible link.
 // Only http(s) URLs with a host and no embedded credentials are accepted.
+func CleanAccessURL(value string) (string, error) {
+	return cleanAccessURL(value)
+}
+
 func cleanAccessURL(value string) (string, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {

@@ -21,8 +21,9 @@ const (
 )
 
 type frontendTransferCustomItem struct {
-	Name string `json:"name"`
-	Dir  string `json:"dir"`
+	Name      string `json:"name"`
+	Dir       string `json:"dir"`
+	AccessURL string `json:"accessUrl,omitempty"`
 }
 
 type frontendTransferServiceItem struct {
@@ -30,6 +31,7 @@ type frontendTransferServiceItem struct {
 	ServiceName string `json:"serviceName,omitempty"`
 	Dir         string `json:"dir"` // 空字符串表示默认目录（清除覆盖）
 	Hidden      bool   `json:"hidden"`
+	AccessURL   string `json:"accessUrl,omitempty"`
 }
 
 type frontendTransferDocument struct {
@@ -48,15 +50,17 @@ type frontendImportConflict struct {
 }
 
 type frontendCustomPlanOp struct {
-	id   string // 空表示新建
-	name string
-	dir  string
+	id        string // 空表示新建
+	name      string
+	dir       string
+	accessURL string
 }
 
 type frontendServicePlanOp struct {
 	serviceID string
 	dir       string
 	hidden    bool
+	accessURL string
 }
 
 type frontendImportPlan struct {
@@ -94,18 +98,18 @@ func (h *handler) exportFrontendTransfer(w http.ResponseWriter, r *http.Request)
 		ServiceSettings: make([]frontendTransferServiceItem, 0),
 	}
 	for _, item := range customs {
-		doc.CustomTargets = append(doc.CustomTargets, frontendTransferCustomItem{Name: item.Name, Dir: item.Dir})
+		doc.CustomTargets = append(doc.CustomTargets, frontendTransferCustomItem{Name: item.Name, Dir: item.Dir, AccessURL: item.AccessURL})
 	}
 	sort.Slice(doc.CustomTargets, func(i, j int) bool { return doc.CustomTargets[i].Dir < doc.CustomTargets[j].Dir })
 	if h.manager != nil {
 		for _, group := range h.manager.Groups() {
 			for _, service := range h.manager.ServicesInGroup(group) {
 				setting, ok := settings[service.ID]
-				if service.AppDir == "" || !ok || (setting.Dir == "" && !setting.Hidden) {
+				if service.AppDir == "" || !ok || (setting.Dir == "" && !setting.Hidden && setting.AccessURL == "") {
 					continue
 				}
 				doc.ServiceSettings = append(doc.ServiceSettings, frontendTransferServiceItem{
-					ServiceID: service.ID, ServiceName: service.Name, Dir: setting.Dir, Hidden: setting.Hidden,
+					ServiceID: service.ID, ServiceName: service.Name, Dir: setting.Dir, Hidden: setting.Hidden, AccessURL: setting.AccessURL,
 				})
 			}
 		}
@@ -188,14 +192,14 @@ func (h *handler) handleFrontendTransferImport(w http.ResponseWriter, r *http.Re
 	failed := make([]string, 0)
 	for _, op := range plan.customOps {
 		if op.id == "" {
-			if _, err := h.repository.CreateFrontendTarget(ops.FrontendTargetInput{Name: op.name, Dir: op.dir}); err != nil {
+			if _, err := h.repository.CreateFrontendTarget(ops.FrontendTargetInput{Name: op.name, Dir: op.dir, AccessURL: op.accessURL}); err != nil {
 				failed = append(failed, op.name+"："+err.Error())
 				continue
 			}
 			added++
 			continue
 		}
-		if _, err := h.repository.UpdateFrontendTarget(op.id, ops.FrontendTargetInput{Name: op.name, Dir: op.dir}); err != nil {
+		if _, err := h.repository.UpdateFrontendTarget(op.id, ops.FrontendTargetInput{Name: op.name, Dir: op.dir, AccessURL: op.accessURL}); err != nil {
 			failed = append(failed, op.name+"："+err.Error())
 			continue
 		}
@@ -203,7 +207,7 @@ func (h *handler) handleFrontendTransferImport(w http.ResponseWriter, r *http.Re
 	}
 	// 无变化的跳过项按预览口径计一次，避免用户疑惑。
 	for _, op := range plan.serviceOps {
-		if _, err := h.repository.UpsertFrontendServiceSetting(op.serviceID, op.dir, op.hidden); err != nil {
+		if _, err := h.repository.UpsertFrontendServiceSetting(op.serviceID, op.dir, op.hidden, op.accessURL); err != nil {
 			failed = append(failed, "内置应用 "+op.serviceID+"："+err.Error())
 			continue
 		}
@@ -267,6 +271,11 @@ func (h *handler) planFrontendImport(doc frontendTransferDocument) (*frontendImp
 			plan.conflicts = append(plan.conflicts, frontendImportConflict{Kind: "custom", Name: label, Dir: rawDir, Reason: "名称需为 1 到 64 个字符"})
 			continue
 		}
+		accessURL, urlErr := ops.CleanAccessURL(item.AccessURL)
+		if urlErr != nil {
+			plan.conflicts = append(plan.conflicts, frontendImportConflict{Kind: "custom", Name: label, Dir: rawDir, Reason: strings.TrimPrefix(urlErr.Error(), ops.ErrInvalidInput.Error()+": ")})
+			continue
+		}
 		existing, foundExact := existingByDir[filepath.Clean(rawDir)]
 		ignoreID := ""
 		if foundExact {
@@ -290,15 +299,15 @@ func (h *handler) planFrontendImport(doc frontendTransferDocument) (*frontendImp
 		}
 		plannedCustomDirs = append(plannedCustomDirs, dir)
 		if foundExact {
-			if existing.Name == name && existing.Dir == dir {
+			if existing.Name == name && existing.Dir == dir && existing.AccessURL == accessURL {
 				plan.skippedCustom++
 			} else {
 				plan.updatedCustom++
-				plan.customOps = append(plan.customOps, frontendCustomPlanOp{id: existing.ID, name: name, dir: dir})
+				plan.customOps = append(plan.customOps, frontendCustomPlanOp{id: existing.ID, name: name, dir: dir, accessURL: accessURL})
 			}
 		} else {
 			plan.addedCustom++
-			plan.customOps = append(plan.customOps, frontendCustomPlanOp{id: "", name: name, dir: dir})
+			plan.customOps = append(plan.customOps, frontendCustomPlanOp{id: "", name: name, dir: dir, accessURL: accessURL})
 		}
 	}
 
@@ -307,6 +316,11 @@ func (h *handler) planFrontendImport(doc frontendTransferDocument) (*frontendImp
 		label := serviceID
 		if item.ServiceName != "" {
 			label = item.ServiceName
+		}
+		accessURL, urlErr := ops.CleanAccessURL(item.AccessURL)
+		if urlErr != nil {
+			plan.conflicts = append(plan.conflicts, frontendImportConflict{Kind: "service", Name: label, Reason: strings.TrimPrefix(urlErr.Error(), ops.ErrInvalidInput.Error()+": ")})
+			continue
 		}
 		svc, ok := ops.Service{}, false
 		if h.manager != nil {
@@ -347,8 +361,8 @@ func (h *handler) planFrontendImport(doc frontendTransferDocument) (*frontendImp
 			plan.conflicts = append(plan.conflicts, frontendImportConflict{Kind: "service", Name: label, Dir: dir, Reason: "目录与 JSON 内导入的前端目录重叠"})
 			continue
 		}
-		simSettings[svc.ID] = ops.FrontendServiceSetting{ServiceID: svc.ID, Dir: overrideDir, Hidden: item.Hidden}
-		plan.serviceOps = append(plan.serviceOps, frontendServicePlanOp{serviceID: svc.ID, dir: overrideDir, hidden: item.Hidden})
+		simSettings[svc.ID] = ops.FrontendServiceSetting{ServiceID: svc.ID, Dir: overrideDir, Hidden: item.Hidden, AccessURL: accessURL}
+		plan.serviceOps = append(plan.serviceOps, frontendServicePlanOp{serviceID: svc.ID, dir: overrideDir, hidden: item.Hidden, accessURL: accessURL})
 		plan.settingsCount++
 	}
 	return plan, nil

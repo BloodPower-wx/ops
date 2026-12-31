@@ -1190,6 +1190,133 @@ func TestFrontendTransferExportPreviewImportRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFrontendAccessUrlCrudAndTransfer(t *testing.T) {
+	handler, _, cookie, _, _ := frontendTestHandler(t)
+	siteRoot := t.TempDir()
+	dir := filepath.Join(siteRoot, "site")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	createRes := httptest.NewRecorder()
+	handler.ServeHTTP(createRes, frontendJSONRequest(t, cookie, http.MethodPost, "/api/frontend/custom", map[string]string{
+		"name": "站点", "dir": dir, "accessUrl": " http://192.168.1.10:8080/admin ",
+	}))
+	if createRes.Code != http.StatusCreated {
+		t.Fatalf("create custom status=%d: %s", createRes.Code, createRes.Body.String())
+	}
+	var created frontendTargetSummary
+	if err := json.Unmarshal(createRes.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.AccessURL != "http://192.168.1.10:8080/admin" {
+		t.Fatalf("created access URL = %q", created.AccessURL)
+	}
+
+	// 内置应用仅保存访问地址（不传 dir/hidden），不应改动目录或移出状态。
+	settingsRes := httptest.NewRecorder()
+	handler.ServeHTTP(settingsRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/settings", map[string]any{
+		"accessUrl": "https://app.example.com/",
+	}))
+	if settingsRes.Code != http.StatusOK {
+		t.Fatalf("service access URL status=%d: %s", settingsRes.Code, settingsRes.Body.String())
+	}
+	listRes := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodGet, "/api/frontend/targets", nil)
+	listReq.AddCookie(cookie)
+	handler.ServeHTTP(listRes, listReq)
+	var list struct {
+		Targets []frontendTargetSummary `json:"targets"`
+	}
+	if err := json.Unmarshal(listRes.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]frontendTargetSummary{}
+	for _, item := range list.Targets {
+		byID[item.TargetID] = item
+	}
+	if byID[created.TargetID].AccessURL != "http://192.168.1.10:8080/admin" || byID["app"].AccessURL != "https://app.example.com/" {
+		t.Fatalf("list access URLs mismatch: %#v", list.Targets)
+	}
+	infoRes := httptest.NewRecorder()
+	handler.ServeHTTP(infoRes, frontendJSONRequest(t, cookie, http.MethodGet, "/api/services/app/frontend", nil))
+	var info frontendTargetInfo
+	if err := json.Unmarshal(infoRes.Body.Bytes(), &info); err != nil || info.AccessURL != "https://app.example.com/" {
+		t.Fatalf("service info access URL = %#v, err=%v", info, err)
+	}
+
+	// 非法地址拒绝，允许清空。
+	badRes := httptest.NewRecorder()
+	handler.ServeHTTP(badRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/frontend/custom/"+created.TargetID, map[string]string{
+		"name": created.Name, "dir": created.Dir, "accessUrl": "javascript:alert(1)",
+	}))
+	if badRes.Code != http.StatusBadRequest {
+		t.Fatalf("invalid custom access URL status=%d, want 400", badRes.Code)
+	}
+	clearRes := httptest.NewRecorder()
+	handler.ServeHTTP(clearRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/frontend/custom/"+created.TargetID, map[string]string{
+		"name": created.Name, "dir": created.Dir, "accessUrl": "",
+	}))
+	if clearRes.Code != http.StatusOK {
+		t.Fatalf("clear custom access URL status=%d: %s", clearRes.Code, clearRes.Body.String())
+	}
+	var cleared frontendTargetSummary
+	json.Unmarshal(clearRes.Body.Bytes(), &cleared)
+	if cleared.AccessURL != "" || cleared.Dir != created.Dir {
+		t.Fatalf("cleared custom = %#v", cleared)
+	}
+	// 省略 accessUrl 时保留原值。
+	preserveRes := httptest.NewRecorder()
+	handler.ServeHTTP(preserveRes, frontendJSONRequest(t, cookie, http.MethodPut, "/api/services/app/frontend/settings", map[string]any{
+		"hidden": true,
+	}))
+	if preserveRes.Code != http.StatusOK {
+		t.Fatalf("preserve service settings status=%d: %s", preserveRes.Code, preserveRes.Body.String())
+	}
+	excludedRes := httptest.NewRecorder()
+	excludedReq := httptest.NewRequest(http.MethodGet, "/api/frontend/targets", nil)
+	excludedReq.AddCookie(cookie)
+	handler.ServeHTTP(excludedRes, excludedReq)
+	var excluded struct {
+		Excluded []frontendTargetSummary `json:"excluded"`
+	}
+	json.Unmarshal(excludedRes.Body.Bytes(), &excluded)
+	if len(excluded.Excluded) != 1 || excluded.Excluded[0].AccessURL != "https://app.example.com/" {
+		t.Fatalf("service access URL not preserved: %#v", excluded.Excluded)
+	}
+
+	// 导出/导入应保留访问地址。
+	exportRes := httptest.NewRecorder()
+	exportReq := httptest.NewRequest(http.MethodGet, "/api/frontend/transfer/export", nil)
+	exportReq.AddCookie(cookie)
+	handler.ServeHTTP(exportRes, exportReq)
+	var doc frontendTransferDocument
+	if err := json.Unmarshal(exportRes.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.CustomTargets) != 1 || doc.CustomTargets[0].AccessURL != "" || len(doc.ServiceSettings) != 1 || doc.ServiceSettings[0].AccessURL != "https://app.example.com/" {
+		t.Fatalf("export document access URLs mismatch: %#v", doc)
+	}
+	doc.ServiceSettings[0].AccessURL = "https://imported.example.com/"
+	handler2, _, cookie2, _, _ := frontendTestHandler(t)
+	importRes := httptest.NewRecorder()
+	handler2.ServeHTTP(importRes, frontendJSONRequest(t, cookie2, http.MethodPost, "/api/frontend/transfer/import", doc))
+	if importRes.Code != http.StatusOK {
+		t.Fatalf("import status=%d: %s", importRes.Code, importRes.Body.String())
+	}
+	listRes2 := httptest.NewRecorder()
+	listReq2 := httptest.NewRequest(http.MethodGet, "/api/frontend/targets", nil)
+	listReq2.AddCookie(cookie2)
+	handler2.ServeHTTP(listRes2, listReq2)
+	var list2 struct {
+		Excluded []frontendTargetSummary `json:"excluded"`
+	}
+	json.Unmarshal(listRes2.Body.Bytes(), &list2)
+	if len(list2.Excluded) != 1 || list2.Excluded[0].AccessURL != "https://imported.example.com/" {
+		t.Fatalf("imported service access URL mismatch: %#v", list2.Excluded)
+	}
+}
+
 func TestFrontendNonDistDirRequiresConfirmation(t *testing.T) {
 	handler, _, cookie, _, _ := frontendTestHandler(t)
 	base := t.TempDir()

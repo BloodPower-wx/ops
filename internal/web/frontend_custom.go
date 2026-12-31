@@ -177,6 +177,7 @@ func (h *handler) createCustomFrontend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name           string `json:"name"`
 		Dir            string `json:"dir"`
+		AccessURL      string `json:"accessUrl"`
 		ConfirmNonDist bool   `json:"confirmNonDist"`
 	}
 	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
@@ -186,6 +187,11 @@ func (h *handler) createCustomFrontend(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(body.Name)
 	if name == "" || utf8.RuneCountInString(name) > 64 {
 		writeError(w, http.StatusBadRequest, "请填写 1 到 64 个字符的名称")
+		return
+	}
+	accessURL, err := ops.CleanAccessURL(body.AccessURL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ops.ErrInvalidInput.Error()+": "))
 		return
 	}
 	h.frontendTargetsMu.Lock()
@@ -201,7 +207,7 @@ func (h *handler) createCustomFrontend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	target, err := h.repository.CreateFrontendTarget(ops.FrontendTargetInput{Name: name, Dir: dir})
+	target, err := h.repository.CreateFrontendTarget(ops.FrontendTargetInput{Name: name, Dir: dir, AccessURL: accessURL})
 	if err != nil {
 		switch {
 		case errors.Is(err, ops.ErrInvalidInput):
@@ -240,9 +246,10 @@ func (h *handler) updateCustomFrontend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name           string `json:"name"`
-		Dir            string `json:"dir"`
-		ConfirmNonDist bool   `json:"confirmNonDist"`
+		Name           string  `json:"name"`
+		Dir            string  `json:"dir"`
+		AccessURL      *string `json:"accessUrl"`
+		ConfirmNonDist bool    `json:"confirmNonDist"`
 	}
 	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "无效请求")
@@ -253,19 +260,28 @@ func (h *handler) updateCustomFrontend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请填写 1 到 64 个字符的名称")
 		return
 	}
+	accessURL := existing.AccessURL
+	if body.AccessURL != nil {
+		cleaned, err := ops.CleanAccessURL(*body.AccessURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ops.ErrInvalidInput.Error()+": "))
+			return
+		}
+		accessURL = cleaned
+	}
 	dir, err := h.validateFrontendDir(body.Dir, id, "")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// 仅在改用了不同的发布目录且未确认时校验，纯改名不打扰。
+	// 仅在改用了不同的发布目录且未确认时校验，纯改名或改访问地址不打扰。
 	if !body.ConfirmNonDist && dir != existing.Dir {
 		if msg := frontendNonDistDirWarning(dir); msg != "" {
 			writeNonDistConfirmError(w, msg)
 			return
 		}
 	}
-	updated, err := h.repository.UpdateFrontendTarget(id, ops.FrontendTargetInput{Name: name, Dir: dir})
+	updated, err := h.repository.UpdateFrontendTarget(id, ops.FrontendTargetInput{Name: name, Dir: dir, AccessURL: accessURL})
 	if err != nil {
 		switch {
 		case errors.Is(err, ops.ErrInvalidInput):
@@ -307,6 +323,7 @@ func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Req
 	var body struct {
 		Dir            *string `json:"dir"`
 		Hidden         *bool   `json:"hidden"`
+		AccessURL      *string `json:"accessUrl"`
 		ConfirmNonDist bool    `json:"confirmNonDist"`
 	}
 	if err := decodeJSONWithLimit(w, r, &body, 64<<10); err != nil {
@@ -322,11 +339,20 @@ func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Req
 	oldEffective := effectiveServiceFrontendDir(service, settings)
 	dir := current.Dir
 	hidden := current.Hidden
+	accessURL := current.AccessURL
 	if body.Dir != nil {
 		dir = strings.TrimSpace(*body.Dir)
 	}
 	if body.Hidden != nil {
 		hidden = *body.Hidden
+	}
+	if body.AccessURL != nil {
+		cleaned, err := ops.CleanAccessURL(*body.AccessURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ops.ErrInvalidInput.Error()+": "))
+			return
+		}
+		accessURL = cleaned
 	}
 	defaultDir := serviceFrontendDir(service)
 	if dir != "" {
@@ -356,7 +382,7 @@ func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
-	saved, err := h.repository.UpsertFrontendServiceSetting(service.ID, dir, hidden)
+	saved, err := h.repository.UpsertFrontendServiceSetting(service.ID, dir, hidden, accessURL)
 	if err != nil {
 		if errors.Is(err, ops.ErrInvalidInput) {
 			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ops.ErrInvalidInput.Error()+": "))
@@ -368,7 +394,7 @@ func (h *handler) saveServiceFrontendSettings(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"serviceId": service.ID, "dir": effectiveServiceFrontendDir(service, map[string]ops.FrontendServiceSetting{service.ID: saved}),
-		"hidden": saved.Hidden, "dirCustomized": saved.Dir != "",
+		"hidden": saved.Hidden, "dirCustomized": saved.Dir != "", "accessUrl": saved.AccessURL,
 	})
 }
 
